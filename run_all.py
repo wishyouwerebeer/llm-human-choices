@@ -1,24 +1,28 @@
 """Reproduce the full pipeline: data -> baselines -> Claude predictions -> analysis -> figures.
 
-    python run_all.py              # full run (20 participants; Claude responses cached)
-    python run_all.py --pilot      # first 2 sampled participants, Claude only, report call stats
-    python run_all.py --workers 1  # sequential Claude calls (default: 2 in parallel)
+    python run_all.py               # everything (Claude responses come from the cache when present)
+    python run_all.py --cost-check  # Claude on the first 2 confirmatory participants, report call stats
+    python run_all.py --workers 1   # sequential Claude calls (default: 2 in parallel)
+
+Samples: the exploratory pilot (20 participants, seed 42; outputs in results/*.csv) and the
+pre-specified confirmatory sample (60 fresh participants, seed 43; results/confirmatory/).
 """
 from __future__ import annotations
 
 import argparse
 import json
 import sys
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from src import analysis as A
+from src import diagnostics as D
 from src.claude_predictor import ClaudePredictor, UsageLimitReached
-from src.data import N_EVAL, sample_participants
-from src.models import MODELS, fit_model, is_win, uniform_probs
+from src.data import N_EVAL, eligible_participants, sample_confirmatory, sample_participants
+from src.models import MODELS, cumulative_means, fit_model, is_win, q_values, uniform_probs
 
 ROOT = Path(__file__).resolve().parent
 RESULTS = ROOT / "results"
@@ -101,57 +105,199 @@ def claude_report(predictor, claude_out, n_participants):
     }
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--pilot", action="store_true", help="2 participants, report Claude call stats")
-    ap.add_argument("--workers", type=int, default=2, choices=[1, 2])
-    args = ap.parse_args()
+def _baselines_one(p):
+    return predictions_table([p], None)
 
-    participants = sample_participants()
-    if args.pilot:
-        participants = participants[:2]
-    print(f"{len(participants)} participants: {[p.pid for p in participants]}; "
-          f"{N_EVAL} evaluation trials each")
 
-    claude_out, predictor = run_claude(participants, args.workers)
-    report = claude_report(predictor, claude_out, len(participants))
-    if args.pilot:
-        print(json.dumps(report, indent=2))
-        (RESULTS / "pilot").mkdir(parents=True, exist_ok=True)
-        (RESULTS / "pilot" / "pilot_report.json").write_text(json.dumps(report, indent=2))
-        return
+def baselines_all(participants):
+    """Cognitive models only (no Claude) for many participants, in parallel."""
+    with ProcessPoolExecutor() as ex:
+        parts = list(ex.map(_baselines_one, participants, chunksize=8))
+    return (pd.concat([a for a, _ in parts], ignore_index=True),
+            pd.concat([b for _, b in parts], ignore_index=True))
 
-    RESULTS.mkdir(exist_ok=True)
-    FIGURES.mkdir(exist_ok=True)
-    pred, params = predictions_table(participants, claude_out)
+
+def with_calibrated_claude(pred: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
+    """Append leave-one-participant-out temperature-calibrated Claude rows."""
+    c = pred[pred.model == A.LLM].reset_index(drop=True)
+    opts = [list(json.loads(s)) for s in c.probs]
+    P = np.array([list(json.loads(s).values()) for s in c.probs])
+    y = np.array([o.index(ch) for o, ch in zip(opts, c.choice)])
+    Pc, temps = D.loo_calibrate(P, y, c.participant.astype(str).to_numpy())
+    cal = c.copy()
+    cal["model"] = A.LLM_CAL
+    prev = np.array([o.index(ch) for o, ch in zip(opts, c.prev_choice)])
+    cal["p_choice"] = Pc[np.arange(len(y)), y]
+    cal["p_stay"] = Pc[np.arange(len(y)), prev]
+    cal["probs"] = [json.dumps(dict(zip(o, np.round(p, 6).tolist()))) for o, p in zip(opts, Pc)]
+    m = [A.trial_metrics(p, yy) for p, yy in zip(Pc, y)]
+    for key in ("nll", "accuracy", "brier"):
+        cal[key] = [d[key] for d in m]
+    return pd.concat([pred, cal], ignore_index=True), temps
+
+
+def recency_design(participants, params: pd.DataFrame, pred: pd.DataFrame):
+    """Per evaluation trial: X = [cumulative mean, Q-learning value] per option (scaled
+    units, 0.5 fallback), human one-hot target, Claude probability target."""
+    alpha = params[params.model == "Q-learning"].set_index("participant").alpha
+    cl = pred[pred.model == A.LLM].set_index(["participant", "trial"]).probs
+    X, H, C, G = [], [], [], []
+    for p in participants:
+        c = np.array([p.data.options.index(x) for x in p.data.choices])
+        r = np.array(p.data.rewards)
+        cum = cumulative_means(c, r, 4)
+        q = q_values([alpha[p.pid]], c, r, 4)
+        for t in p.eval_indices:
+            X.append(np.stack([cum[t], q[t]], axis=1))
+            H.append(np.eye(4)[c[t]])
+            C.append(list(json.loads(cl[(p.pid, t + 1)]).values()))
+            G.append(p.pid)
+    X = np.array(X)
+    flat = X.reshape(-1, 2)
+    corr = float(np.corrcoef(flat[:, 0], flat[:, 1])[0, 1])
+    X = (X - flat.mean(0)) / flat.std(0)
+    return X, np.array(H), np.array(C), np.array(G), corr
+
+
+def sample_tables(pred: pd.DataFrame, sample: str):
+    psum = A.participant_summary(pred)
+    msum = A.model_summary(psum)
+    msum.insert(0, "sample", sample)
+    msum.insert(1, "n_participants", psum.participant.nunique())
+    return psum, msum
+
+
+def write_pilot_outputs(pred, params, report):
+    """Exploratory pilot: identical files to the original analysis."""
     psum = A.participant_summary(pred)
     msum = A.model_summary(psum)
     stats = pd.concat([A.paired_stats(psum, metric=m) for m in ["nll", "brier", "accuracy"]],
                       ignore_index=True)
-    wins = A.win_counts(psum)
-    sig = A.wsls_signatures(pred)
-
     pred.to_csv(RESULTS / "predictions.csv", index=False)
     psum.to_csv(RESULTS / "participant_summary.csv", index=False)
     msum.to_csv(RESULTS / "model_summary.csv", index=False)
     stats.to_csv(RESULTS / "paired_stats.csv", index=False)
     params.to_csv(RESULTS / "fitted_parameters.csv", index=False)
-    sig.to_csv(RESULTS / "wsls_signatures.csv", index=False)
-    wins.rename("n_best").to_csv(RESULTS / "win_counts.csv")
+    A.wsls_signatures(pred).to_csv(RESULTS / "wsls_signatures.csv", index=False)
+    A.win_counts(psum).rename("n_best").to_csv(RESULTS / "win_counts.csv")
     (RESULTS / "claude_run_report.json").write_text(json.dumps(report, indent=2))
 
-    best = msum[msum.model.isin(A.COGNITIVE)].sort_values("mean_nll").model.iloc[0]
-    A.fig_model_nll(msum, FIGURES / "fig1_model_nll.png")
-    A.fig_participant_scatter(psum, best, FIGURES / "fig2_participant_scatter.png")
-    A.fig_wsls(sig, FIGURES / "fig3_wsls_behavior.png")
 
-    pd.set_option("display.width", 140)
-    print("\nModel summary (evaluation trials):\n", msum.round(4).to_string(index=False))
-    print("\nPaired differences, Claude - baseline (NLL/Brier: positive = Claude worse; "
-          "accuracy: positive = Claude better):\n", stats.round(4).to_string(index=False))
-    print("\nWin counts (participants best predicted):\n", wins.to_string())
-    print("\nWin-stay / lose-shift:\n", sig.round(3).to_string(index=False))
-    print("\nClaude run report:\n", json.dumps(report, indent=2))
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--cost-check", action="store_true",
+                    help="Claude on the first 2 confirmatory participants; report call stats")
+    ap.add_argument("--workers", type=int, default=2, choices=[1, 2])
+    args = ap.parse_args()
+    pd.set_option("display.width", 160)
+    CONF = RESULTS / "confirmatory"
+    CONF.mkdir(parents=True, exist_ok=True)
+    FIGURES.mkdir(exist_ok=True)
+
+    confirmatory = sample_confirmatory()
+    if args.cost_check:
+        sub = confirmatory[:2]
+        print(f"Cost check: participants {[p.pid for p in sub]}; {N_EVAL} evaluation trials each")
+        out, predictor = run_claude(sub, args.workers)
+        report = claude_report(predictor, out, len(sub))
+        print(json.dumps(report, indent=2))
+        (CONF / "cost_check_report.json").write_text(json.dumps(report, indent=2))
+        return
+
+    # 1. Exploratory pilot (20 participants, seed 42)
+    pilot = sample_participants()
+    print(f"Pilot: {len(pilot)} participants")
+    pilot_out, pilot_predictor = run_claude(pilot, args.workers)
+    pilot_pred, pilot_params = predictions_table(pilot, pilot_out)
+    write_pilot_outputs(pilot_pred, pilot_params,
+                        claude_report(pilot_predictor, pilot_out, len(pilot)))
+
+    # 2. Cognitive models on all eligible participants (no Claude calls)
+    eligible = eligible_participants()
+    print(f"Cognitive models on all {len(eligible)} eligible participants ...", flush=True)
+    all_pred, all_params = baselines_all(eligible)
+    all_psum, all_msum = sample_tables(all_pred, "All eligible")
+    all_psum.to_csv(RESULTS / "all_eligible_participant_summary.csv", index=False)
+    all_params.to_csv(RESULTS / "all_eligible_fitted_parameters.csv", index=False)
+
+    # 3. Confirmatory sample (60 fresh participants, seed 43)
+    print(f"Confirmatory: {len(confirmatory)} participants")
+    conf_out, conf_predictor = run_claude(confirmatory, args.workers)
+    conf_pred, conf_params = predictions_table(confirmatory, conf_out)
+    conf_report = claude_report(conf_predictor, conf_out, len(confirmatory))
+    conf_pred.to_csv(CONF / "predictions.csv", index=False)
+    conf_params.to_csv(CONF / "fitted_parameters.csv", index=False)
+    (CONF / "claude_run_report.json").write_text(json.dumps(conf_report, indent=2))
+    conf_ids = {p.pid for p in confirmatory}
+    matched = all_psum[all_psum.participant.isin(conf_ids)]
+    _, matched_msum = sample_tables(all_pred[all_pred.participant.isin(conf_ids)],
+                                    "Matched 60 (from all-eligible fits)")
+
+    # 4. Calibration and per-sample summaries (pilot / confirmatory / pooled)
+    pooled_pred = pd.concat([pilot_pred, conf_pred], ignore_index=True)
+    samples, temps = {}, {}
+    for name, pr in [("Pilot", pilot_pred), ("Confirmatory", conf_pred), ("Pooled", pooled_pred)]:
+        pr_cal, temps[name] = with_calibrated_claude(pr)
+        samples[name] = (pr_cal, *sample_tables(pr_cal, name))
+    summary = pd.concat([samples[n][2] for n in samples] + [all_msum, matched_msum],
+                        ignore_index=True)
+    summary.to_csv(RESULTS / "model_summary_by_sample.csv", index=False)
+    samples["Confirmatory"][1].to_csv(CONF / "participant_summary.csv", index=False)
+    pd.DataFrame([{"sample": n, "mean_T": np.mean(list(t.values())),
+                   "min_T": min(t.values()), "max_T": max(t.values())}
+                  for n, t in temps.items()]).to_csv(RESULTS / "calibration_temperatures.csv",
+                                                     index=False)
+    assert np.allclose(matched.groupby("model").nll.mean().sort_index(),
+                       samples["Confirmatory"][1][samples["Confirmatory"][1].model.isin(
+                           matched.model.unique())].groupby("model").nll.mean().sort_index())
+
+    # 5. Pre-specified hypothesis tests
+    tests = A.hypothesis_tests({n: samples[n][1] for n in samples})
+    tests.to_csv(RESULTS / "hypothesis_tests.csv", index=False)
+
+    # 6. Recency vs cumulative conditional logit (confirmatory; pooled for precision)
+    rec_rows = []
+    for name, parts, params, pr in [
+            ("Confirmatory", confirmatory, conf_params, conf_pred),
+            ("Pooled", pilot + confirmatory, pd.concat([pilot_params, conf_params]), pooled_pred)]:
+        X, H, C, G, corr = recency_design(parts, params, pr)
+        res = D.recency_analysis(X, H, C, G)
+        for k, (est, lo, hi) in res.items():
+            rec_rows.append({"sample": name, "quantity": k, "estimate": est,
+                             "ci_low": lo, "ci_high": hi, "predictor_correlation": corr})
+    rec = pd.DataFrame(rec_rows)
+    rec.to_csv(RESULTS / "recency_logit.csv", index=False)
+    conf_rho = rec[(rec["sample"] == "Confirmatory") & (rec.quantity == "diff_rho")].iloc[0]
+    rec_verdict = D.verdict(conf_rho.ci_low, conf_rho.ci_high)
+
+    # 7. Error analysis on the confirmatory 60
+    cpsum = samples["Confirmatory"][1]
+    wide = cpsum.pivot(index="participant", columns="model", values="nll")
+    repeat = conf_pred[conf_pred.model == "Uniform"].groupby("participant").human_stay.mean()
+    err = pd.DataFrame({"repeat_rate": repeat,
+                        "claude_minus_sticky_nll": wide[A.LLM] - wide["Sticky Q-learning"]})
+    err.to_csv(CONF / "error_analysis.csv")
+    rho, lo, hi, p_sp = D.spearman_boot(err.repeat_rate.to_numpy(),
+                                        err.claude_minus_sticky_nll.to_numpy())
+    err_stats = {"spearman_rho": rho, "ci_low": lo, "ci_high": hi, "p": p_sp, "n": len(err)}
+    (CONF / "error_analysis_spearman.json").write_text(json.dumps(err_stats, indent=2))
+
+    # 8. Figures
+    A.fig_model_nll_samples(summary, FIGURES / "fig1_model_nll.png")
+    A.fig_participant_scatter_samples(samples["Pilot"][1], cpsum,
+                                      FIGURES / "fig2_participant_scatter.png")
+    A.fig_wsls(A.wsls_signatures(conf_pred), FIGURES / "fig3_wsls_behavior.png")
+    A.fig_recency(rec[rec["sample"] == "Confirmatory"], FIGURES / "fig4_recency_logit.png")
+    A.fig_error_analysis(err, err_stats, FIGURES / "fig5_error_analysis.png")
+
+    print("\nModel summary by sample:\n", summary.round(3).to_string(index=False))
+    print("\nHypothesis tests:\n", tests.round(4).to_string(index=False))
+    print("\nCalibration temperatures:\n",
+          pd.read_csv(RESULTS / "calibration_temperatures.csv").round(3).to_string(index=False))
+    print("\nRecency vs cumulative logit:\n", rec.round(3).to_string(index=False))
+    print(f"Verdict (confirmatory, diff_rho CI): {rec_verdict}")
+    print("\nError analysis (confirmatory):", json.dumps(err_stats))
+    print("\nConfirmatory Claude run report:\n", json.dumps(conf_report, indent=2))
 
 
 if __name__ == "__main__":

@@ -81,6 +81,30 @@ def q_probs(params, choices: np.ndarray, rewards: np.ndarray, k: int,
     return P
 
 
+def q_values(params, choices: np.ndarray, rewards: np.ndarray, k: int) -> np.ndarray:
+    """Q-values (scaled units) held BEFORE each trial, from the plain Q-learning model."""
+    alpha = params[0]
+    q = np.full(k, Q0)
+    out = np.empty((len(choices), k))
+    r = rewards / REWARD_SCALE
+    for t, c in enumerate(choices):
+        out[t] = q
+        q[c] += alpha * (r[t] - q[c])
+    return out
+
+
+def cumulative_means(choices: np.ndarray, rewards: np.ndarray, k: int) -> np.ndarray:
+    """Mean past reward of each option (scaled units) before each trial; Q0 if never chosen."""
+    s, n = np.zeros(k), np.zeros(k)
+    out = np.empty((len(choices), k))
+    r = rewards / REWARD_SCALE
+    for t, c in enumerate(choices):
+        out[t] = np.where(n > 0, s / np.maximum(n, 1), Q0)
+        s[c] += r[t]
+        n[c] += 1
+    return out
+
+
 # ---------------------------------------------------------------- fitting
 def nll(P: np.ndarray, choices: np.ndarray) -> float:
     p = np.clip(P[np.arange(len(choices)), choices], P_MIN, 1.0)

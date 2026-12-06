@@ -22,6 +22,68 @@ p = 0.26). In this setting, zero-shot Claude Haiku did not predict human choices
 classic cognitive models. The result does not speak to fine-tuned models such as Centaur or to
 token-likelihood scoring.
 
+## Confirmatory study: pre-specified plan
+
+The 20 participants above form an exploratory pilot. The plan below was written before any
+confirmatory Claude prediction was made. The prompt, model, split, metrics and parser are
+unchanged from the pilot.
+
+**Sample.** 60 fresh participants, drawn with seed 43 from the 759 eligible participants
+(at least 140 trials) who are not in the pilot. The pilot is not pooled into the primary tests.
+
+**Sample size.** N is set for precision, not power. Powering from a pilot's effect size is
+unreliable, because a 20-participant estimate of the effect is itself very noisy. The pilot's
+variance components for the per-trial NLL difference between Claude and uniform are:
+- within-participant variance about 0.563;
+- between-participant variance about 0.072;
+- k = 20 evaluation trials per participant.
+
+With N = 60, the standard error is √(0.072/60 + 0.563/(20·60)) ≈ 0.041. That gives a 95% CI
+half-width of about ±0.08 NLL for Claude vs uniform, compared with ±0.14 in the pilot.
+
+**Primary hypotheses.** Claude is compared with sticky Q-learning, and with Q-learning, on
+mean NLL. Each comparison uses a paired Wilcoxon signed-rank test over participants, with Holm
+correction across the two tests, and a 95% bootstrap CI over participants.
+
+**Secondary hypotheses.** Claude is compared with uniform, and with WSLS, on four measures:
+raw NLL, temperature-calibrated NLL, accuracy and Brier score. These are 8 tests, with Holm
+correction across all 8. For calibration, a single temperature T is fitted by
+leave-one-participant-out cross-validation:
+- clip Claude's probabilities at 1e-6;
+- raise each to the power 1/T;
+- renormalise.
+
+Comparing raw and calibrated NLL separates overconfidence from weak prediction.
+
+**Reporting.** Results are reported in three columns:
+- *Pilot* (n = 20): exploratory.
+- *Confirmatory* (n = 60): the primary p-values come from this column.
+- *Pooled* (n = 80): estimates and CIs only, with no p-values.
+
+**Recency vs cumulative value (secondary, no new calls).** For each evaluation trial and
+option, there are two predictors, both standardised:
+- the option's cumulative mean past reward;
+- the participant's fitted Q-learning value.
+
+Options not yet chosen get the value 0.5 (50 points, the same as Q₀). A pooled conditional
+logit is fitted twice. One fit uses the humans' choices; the other uses Claude's full
+probability vectors as soft targets with a cross-entropy loss. CIs come from a bootstrap that
+resamples participants.
+
+Claude's probabilities are flatter than one-hot choices, so its coefficients shrink overall.
+The comparison therefore uses the scale-free share ρ = β_cum / (|β_cum| + |β_rec|). "Claude
+weights cumulative history more than humans do" is:
+- *supported* if the 95% CI of ρ_Claude − ρ_human on the confirmatory sample lies above 0;
+- *rejected* if it lies below 0;
+- *unclear* otherwise.
+
+**Error analysis (secondary, no new calls).** On the confirmatory 60, the analysis computes
+the Spearman correlation between each participant's repeat rate in the evaluation window and
+the difference Claude NLL − sticky Q-learning NLL, with a bootstrap CI.
+
+**Cognitive models on all participants.** The four cognitive models are also fitted and
+evaluated on all 779 eligible participants. This needs no Claude calls.
+
 ## Data
 
 The data come from [`marcelbinz/Psych-101`](https://huggingface.co/datasets/marcelbinz/Psych-101)

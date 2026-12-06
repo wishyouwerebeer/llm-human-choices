@@ -66,12 +66,29 @@ class Participant:
         return list(range(self.split, min(self.split + N_EVAL, self.n_trials)))
 
 
+CONFIRMATORY_N = 60
+CONFIRMATORY_SEED = 43
+
+
+def eligible_participants(min_trials: int = MIN_TRIALS) -> list[Participant]:
+    """All participants with >= min_trials, sorted by numeric participant id."""
+    parts = [Participant(r["participant"], parse_transcript(r["text"])) for r in load_rows()]
+    return sorted((p for p in parts if p.n_trials >= min_trials), key=lambda p: int(p.pid))
+
+
 def sample_participants(n: int = N_PARTICIPANTS, seed: int = SEED,
                         min_trials: int = MIN_TRIALS) -> list[Participant]:
-    """Parse all rows, keep participants with >= min_trials, draw n with a fixed seed."""
-    rows = load_rows()
-    parts = [Participant(r["participant"], parse_transcript(r["text"])) for r in rows]
-    eligible = sorted((p for p in parts if p.n_trials >= min_trials), key=lambda p: int(p.pid))
+    """Exploratory pilot sample: n eligible participants drawn with a fixed seed."""
+    eligible = eligible_participants(min_trials)
     rng = np.random.default_rng(seed)
     idx = rng.choice(len(eligible), size=n, replace=False)
     return [eligible[i] for i in idx]
+
+
+def sample_confirmatory(n: int = CONFIRMATORY_N, seed: int = CONFIRMATORY_SEED) -> list[Participant]:
+    """Fresh confirmatory sample: n eligible participants NOT in the pilot, drawn with seed 43."""
+    pilot = {p.pid for p in sample_participants()}
+    pool = [p for p in eligible_participants() if p.pid not in pilot]
+    rng = np.random.default_rng(seed)
+    idx = rng.choice(len(pool), size=n, replace=False)
+    return [pool[i] for i in idx]

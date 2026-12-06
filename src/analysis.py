@@ -14,11 +14,14 @@ from scipy.stats import wilcoxon
 P_MIN = 1e-6
 N_BOOT = 10_000
 BOOT_SEED = 0
-MODEL_ORDER = ["Uniform", "WSLS", "Q-learning", "Sticky Q-learning", "Claude (Haiku)"]
-COGNITIVE = ["WSLS", "Q-learning", "Sticky Q-learning"]
 LLM = "Claude (Haiku)"
+LLM_CAL = "Claude (Haiku, calibrated)"
+MODEL_ORDER = ["Uniform", "WSLS", "Q-learning", "Sticky Q-learning", LLM, LLM_CAL]
+COGNITIVE = ["WSLS", "Q-learning", "Sticky Q-learning"]
 COLORS = {"Human": "#4a4a4a", "Uniform": "#b8b8b8", "WSLS": "#e6a23c",
-          "Q-learning": "#5b8fd9", "Sticky Q-learning": "#2c5aa0", "Claude (Haiku)": "#c8553d"}
+          "Q-learning": "#5b8fd9", "Sticky Q-learning": "#2c5aa0", LLM: "#c8553d",
+          LLM_CAL: "#e8a090"}
+SAMPLE_COLORS = {"Pilot": "#b8b8b8", "Confirmatory": "#c8553d", "Pooled": "#4a4a4a"}
 
 
 def trial_metrics(probs: np.ndarray, choice: int) -> dict:
@@ -92,6 +95,39 @@ def paired_stats(psum: pd.DataFrame, target: str = LLM, metric: str = "nll") -> 
                      "n_target_better": int(better.sum()), "n_participants": len(diff)})
     out = pd.DataFrame(rows)
     out.insert(out.columns.get_loc("wilcoxon_p") + 1, "wilcoxon_p_holm", holm(out.wilcoxon_p))
+    return out
+
+
+# Pre-specified tests: (family, Claude variant, comparison model, metric)
+PRIMARY = [("primary", LLM, "Sticky Q-learning", "nll"), ("primary", LLM, "Q-learning", "nll")]
+SECONDARY = [("secondary", v, b, m) for b in ["Uniform", "WSLS"]
+             for v, m in [(LLM, "nll"), (LLM_CAL, "nll"), (LLM, "accuracy"), (LLM, "brier")]]
+
+
+def hypothesis_tests(psums: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """Paired per-participant differences (Claude variant - comparison model) for the
+    pre-specified tests, in each sample. Wilcoxon p-values are Holm-adjusted within each
+    family (2 primary, 8 secondary) and sample; the pooled sample gets CIs only, because it
+    re-uses the pilot participants."""
+    rows = []
+    for sample, psum in psums.items():
+        for family, variant, base, metric in PRIMARY + SECONDARY:
+            wide = psum.pivot(index="participant", columns="model", values=metric)
+            diff = (wide[variant] - wide[base]).to_numpy()
+            lo, hi = bootstrap_mean_ci(diff)
+            p = np.nan
+            if sample != "Pooled":
+                p = wilcoxon(diff).pvalue if np.any(diff != 0) else 1.0
+            better = diff > 0 if HIGHER_IS_BETTER[metric] else diff < 0
+            rows.append({"sample": sample, "family": family, "claude": variant,
+                         "comparison": base, "metric": metric, "n": len(diff),
+                         "mean_diff": diff.mean(), "ci_low": lo, "ci_high": hi,
+                         "wilcoxon_p": p, "n_claude_better": int(better.sum())})
+    out = pd.DataFrame(rows)
+    out["p_holm"] = np.nan
+    for (sample, family), g in out.groupby(["sample", "family"]):
+        if sample != "Pooled":
+            out.loc[g.index, "p_holm"] = holm(g.wilcoxon_p)
     return out
 
 
@@ -182,6 +218,92 @@ def fig_wsls(sig: pd.DataFrame, path: Path):
     ax.set_title("Win-stay and lose-shift rates", fontsize=11)
     ax.legend(frameon=False, fontsize=8, ncol=3, loc="upper center", bbox_to_anchor=(0.5, -0.1))
     _style(ax)
+    fig.tight_layout()
+    fig.savefig(path, dpi=200)
+    plt.close(fig)
+
+
+def fig_model_nll_samples(summary: pd.DataFrame, path: Path):
+    models = [m for m in MODEL_ORDER if m in summary.model.unique()]
+    samples = ["Pilot", "Confirmatory", "Pooled"]
+    fig, ax = plt.subplots(figsize=(8.5, 4.2))
+    w = 0.26
+    for i, smp in enumerate(samples):
+        d = summary[summary["sample"] == smp].set_index("model").reindex(models)
+        x = np.arange(len(models)) + (i - 1) * w
+        err = np.vstack([d.mean_nll - d.nll_ci_low, d.nll_ci_high - d.mean_nll])
+        n = int(d.n_participants.dropna().iloc[0])
+        ax.bar(x, d.mean_nll, w, yerr=err, capsize=2, color=SAMPLE_COLORS[smp],
+               edgecolor="none", label=f"{smp} (n = {n})")
+    ax.axhline(np.log(4), color="#999999", linestyle="--", linewidth=1)
+    ax.set_xticks(range(len(models)),
+                  [m.replace(" (Haiku, calibrated)", "\n(calibrated)") for m in models],
+                  fontsize=8.5)
+    ax.set_ylabel("Mean NLL per trial (lower is better)")
+    ax.set_title("Out-of-sample NLL by model", fontsize=11)
+    ax.legend(frameon=False, fontsize=8)
+    _style(ax)
+    fig.tight_layout()
+    fig.savefig(path, dpi=200)
+    plt.close(fig)
+
+
+def fig_participant_scatter_samples(pilot: pd.DataFrame, conf: pd.DataFrame, path: Path,
+                                    baseline: str = "Sticky Q-learning"):
+    fig, ax = plt.subplots(figsize=(4.8, 4.8))
+    hi = 0
+    for psum, kw in [(pilot, dict(facecolor="none", edgecolor="#999999", label="Pilot")),
+                     (conf, dict(color=COLORS[LLM], edgecolor="white", label="Confirmatory"))]:
+        wide = psum.pivot(index="participant", columns="model", values="nll")
+        ax.scatter(wide[baseline], wide[LLM], s=30, linewidth=0.8, zorder=3, **kw)
+        hi = max(hi, wide[[baseline, LLM]].max().max())
+    lim = [0, hi * 1.08]
+    ax.plot(lim, lim, color="#999999", linestyle="--", linewidth=1)
+    ax.set_xlim(lim); ax.set_ylim(lim)
+    ax.set_xlabel(f"{baseline}: mean NLL")
+    ax.set_ylabel(f"{LLM}: mean NLL")
+    ax.set_title("Per-participant NLL", fontsize=11)
+    ax.spines[["top", "right"]].set_visible(False)
+    ax.legend(frameon=False, loc="upper left", fontsize=8)
+    fig.tight_layout()
+    fig.savefig(path, dpi=200)
+    plt.close(fig)
+
+
+def fig_recency(rec: pd.DataFrame, path: Path):
+    r = rec.set_index("quantity")
+    fig, ax = plt.subplots(figsize=(5.5, 3.8))
+    labels = ["Cumulative mean", "Recency (Q-value)"]
+    for i, (who, color) in enumerate([("human", COLORS["Human"]), ("claude", COLORS[LLM])]):
+        q = [f"{who}_beta_cum", f"{who}_beta_rec"]
+        x = np.arange(2) + (i - 0.5) * 0.35
+        est = r.loc[q, "estimate"]
+        err = np.vstack([est - r.loc[q, "ci_low"], r.loc[q, "ci_high"] - est])
+        ax.bar(x, est, 0.35, yerr=err, capsize=3, color=color, edgecolor="none",
+               label="Humans (actual choices)" if who == "human" else "Claude (predicted probabilities)")
+    ax.axhline(0, color="#999999", linewidth=0.8)
+    ax.set_xticks(range(2), labels)
+    ax.set_ylabel("Conditional-logit weight (per SD)")
+    ax.set_title("Recency vs cumulative value weights", fontsize=11)
+    ax.legend(frameon=False, fontsize=8)
+    _style(ax)
+    fig.tight_layout()
+    fig.savefig(path, dpi=200)
+    plt.close(fig)
+
+
+def fig_error_analysis(err: pd.DataFrame, stats: dict, path: Path):
+    fig, ax = plt.subplots(figsize=(5, 4))
+    ax.scatter(err.repeat_rate, err.claude_minus_sticky_nll, s=30, color=COLORS[LLM],
+               edgecolor="white", linewidth=0.6, zorder=3)
+    ax.axhline(0, color="#999999", linestyle="--", linewidth=1)
+    ax.set_xlabel("Participant's repeat rate in the evaluation window")
+    ax.set_ylabel("Claude NLL − sticky Q-learning NLL")
+    ax.set_title("Where Claude loses most", fontsize=11)
+    ax.text(0.02, 0.97, f"Spearman ρ = {stats['spearman_rho']:.2f} "
+            f"[{stats['ci_low']:.2f}, {stats['ci_high']:.2f}]",
+            transform=ax.transAxes, va="top", fontsize=8)
+    ax.spines[["top", "right"]].set_visible(False)
     fig.tight_layout()
     fig.savefig(path, dpi=200)
     plt.close(fig)
