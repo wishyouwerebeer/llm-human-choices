@@ -35,7 +35,21 @@ In the confirmatory sample, the mean NLL of the human choices was:
 
 **Where Claude loses most.** Its losses relative to sticky Q-learning are largest for participants who repeat their choices most often.
 
-These results apply to zero-shot stated probabilities from one small model. They do not speak to fine-tuned models such as Centaur, or to token-likelihood scoring.
+These confirmatory results apply to zero-shot stated probabilities from one small model. They do not speak to fine-tuned models such as Centaur, or to token-likelihood scoring.
+
+**Exploratory follow-up (not pre-registered as a confirmatory test).** On the first 30 of the
+confirmatory participants, Claude Sonnet (`claude-sonnet-5-5`) was run with the same prompt.
+- Sonnet at effort `low` (mean 7 thinking tokens per call) reached a mean NLL of 0.743, against
+  1.579 for Haiku on the same trials (paired Δ −0.84, p_Holm < 10⁻⁵).
+- Raising Sonnet's effort to `high` (mean 77 thinking tokens per call) gave a small further gain,
+  to 0.696 (Δ −0.05, p_Holm < 10⁻⁴).
+- Descriptively, both Sonnet conditions match or slightly beat sticky Q-learning (0.822) on
+  these participants.
+- Sonnet's predictions weight recency-weighted value much as humans do, unlike Haiku's.
+
+The failure in the confirmatory study therefore looks specific to the smaller model, not
+inherent to zero-shot stated probabilities. See
+[the exploratory section](#exploratory-model-comparison-added-after-the-confirmatory-run).
 
 ## Confirmatory study: pre-specified plan
 
@@ -307,8 +321,11 @@ output about 47k.
 ## Exploratory model comparison (added after the confirmatory run)
 
 This comparison was planned after the confirmatory results were known. It is exploratory and
-does not change the confirmatory conclusions above. The plan below was committed before any
-Sonnet prediction was made.
+does not change the confirmatory conclusions above. The plan below was committed (commit
+`1c737e6`) before any Sonnet prediction was made, and is kept here unchanged. The deviation from
+it and the results follow after it.
+
+### Plan (as committed)
 
 **Sample and design.** The sample is the first 30 of the 60 confirmatory participants, in
 sampled order. It uses the same 20 evaluation trials, prompt, system prompt, CLI flags and
@@ -352,6 +369,107 @@ fitted to each condition's probability vectors and to the humans' choices on the
 participants. It reports β_cum, β_rec, ρ and ρ_condition − ρ_human, with participant-clustered
 bootstrap CIs.
 
+### Deviation from the plan
+
+The plan specified Sonnet at effort `low` and effort `max`, and both passed the 2-participant
+cost check.
+- *Effort max:* the manipulation was verified. Sonnet thought on all 40 calls, with a mean of
+  4,010 thinking tokens per call (median 2,236) and a mean of 31 s per call.
+- *Projected cost:* at max effort, the full run would have needed about 2.3M output tokens and
+  2.4 hours.
+
+The full max-effort run was therefore postponed because of subscription usage limits. It was
+replaced by Sonnet at effort `high`, which passed its own cost check with a mean of 113 thinking
+tokens and 3.3 s per call. The effort contrast is therefore effort `high` − effort `low`. This
+condition was chosen after the plan commit, but before any full-run outcome was seen. All other
+parts of the plan are unchanged. The cost-check records for all three effort levels are in
+`results/exploratory/cost_check_report.json`.
+
+### Results (exploratory, n = 30)
+
+The conditions are described by the thinking they actually produced, not as thinking on or off.
+Thinking cannot be disabled on these models.
+
+| Condition | Mean thinking tokens / call | Calls that thought | Mean output tokens | Seconds / call |
+|---|---|---|---|---|
+| Haiku, default settings (`medium`) | 2.7 | 6 / 605 | 39 | 1.9 |
+| Sonnet, effort `low` | 7.0 | 29 / 600 | 43 | 2.4 |
+| Sonnet, effort `high` | 77 | 353 / 600 | 113 | 3.0 |
+| Sonnet, effort `max` (cost check only, 2 participants) | 4,010 | 40 / 40 | 4,045 | 31 |
+
+| Model (same 30 participants and trials) | Mean NLL [95% CI] | Calibrated NLL | Accuracy | Brier |
+|---|---|---|---|---|
+| Uniform | 1.386 | | 0.250 | 0.750 |
+| WSLS | 1.207 [1.161, 1.253] | | 0.499 | 0.624 |
+| Q-learning | 0.921 [0.765, 1.078] | | 0.631 | 0.490 |
+| Sticky Q-learning | 0.822 [0.669, 0.985] | | 0.698 | 0.425 |
+| Claude Haiku | 1.579 [1.411, 1.731] | 1.336 | 0.235 | 0.958 |
+| Claude Sonnet, effort `low` | 0.743 [0.610, 0.885] | 0.732 | 0.748 | 0.376 |
+| Claude Sonnet, effort `high` | **0.696** [0.569, 0.830] | **0.676** | **0.781** | **0.347** |
+
+The planned paired comparisons (6 tests, Holm-corrected):
+
+| Contrast | Metric | Δ [95% CI] | p (Holm) | First condition better in |
+|---|---|---|---|---|
+| Model scale: Sonnet `low` − Haiku | NLL | −0.84 [−1.05, −0.61] | 1.6e-6 | 26 / 30 |
+| Model scale: Sonnet `low` − Haiku | Calibrated NLL | −0.60 [−0.75, −0.45] | 1.2e-6 | 27 / 30 |
+| Model scale: Sonnet `low` − Haiku | Accuracy | +0.51 [0.39, 0.63] | 2.3e-5 | 24 / 30 |
+| Effort: Sonnet `high` − Sonnet `low` | NLL | −0.048 [−0.066, −0.031] | 9.4e-6 | 25 / 30 |
+| Effort: Sonnet `high` − Sonnet `low` | Calibrated NLL | −0.056 [−0.078, −0.035] | 9.7e-6 | 25 / 30 |
+| Effort: Sonnet `high` − Sonnet `low` | Accuracy | +0.033 [0.014, 0.054] | 0.006 | 12 / 30 |
+
+**Model scale is the large effect.** Sonnet at low effort, which barely thinks, is far better
+than Haiku on every metric. The effort contrast is small but consistent.
+
+**Comparison with the cognitive models (descriptive only; not part of the planned tests).**
+
+| Comparison | Mean Δ NLL [95% CI] | Wilcoxon p (uncorrected) | Sonnet better in |
+|---|---|---|---|
+| Sonnet `low` − sticky Q-learning | −0.08 [−0.24, 0.04] | 0.72 | 14 / 30 |
+| Sonnet `high` − sticky Q-learning | −0.13 [−0.28, −0.01] | 0.12 | 19 / 30 |
+
+By lowest NLL, Sonnet `high` is the best model for 15 of the 30 participants. With n = 30 and no
+pre-specified test, this is at most a hypothesis for a future confirmatory run: Sonnet is at
+least as good as the cognitive models here.
+
+**Calibration.** Haiku needs strong flattening on this subsample (T = 3.2). Sonnet is slightly
+*under*confident (T = 0.81 at `low`, 0.77 at `high`), and calibration changes its NLL very little.
+
+**Behaviour.**
+
+| Rate | Humans | Haiku | Sonnet `low` | Sonnet `high` |
+|---|---|---|---|---|
+| Win-stay | 78% | 30% | 66% | 68% |
+| Lose-shift | 41% | 70% | 43% | 43% |
+
+Sonnet reproduces the human pattern of sticky, mostly win-staying behaviour far better than Haiku
+or any fitted model.
+
+**Recency vs cumulative value.** On this subsample, humans have ρ = −0.13 [−0.29, 0.13].
+
+| Condition | Share on cumulative ρ [95% CI] | ρ − ρ_human [95% CI] |
+|---|---|---|
+| Haiku | 0.80 [0.72, 0.87] | 0.92 [0.67, 1.08] |
+| Sonnet `low` | 0.06 [−0.11, 0.20] | 0.18 [0.06, 0.25] |
+| Sonnet `high` | −0.01 [−0.16, 0.16] | 0.12 [0.02, 0.17] |
+
+Haiku's predictions load on the cumulative mean. Sonnet's, like the humans' choices, load almost
+entirely on recency-weighted value, with a small residual difference.
+
+![Model comparison](figures/fig6_model_comparison.png)
+
+*Figure 6. Exploratory comparison on the first 30 confirmatory participants (same trials for every
+model). Bars show raw mean NLL with 95% bootstrap CIs over participants. Diamonds show the
+leave-one-participant-out temperature-calibrated NLL for each Claude condition. The dashed line
+is chance (ln 4).*
+
+These results come with caveats:
+- They are exploratory, from 30 participants, and include the deviation above.
+- The scale contrast also differs in effort setting: Haiku used its default `medium`, and Sonnet
+  used `low`.
+- Contamination is a more serious concern for a larger model. Sonnet may have seen Psych-101 or
+  papers analysing this task in pretraining, and this study cannot rule that out.
+
 ## Evaluation concepts used in this project
 
 | Concept | Meaning | Where it is applied |
@@ -393,9 +511,11 @@ in three steps:
 ## Open problems
 
 - **Extended reasoning.** Guiomar, Torre et al. (2026) find that extended reasoning is the main
-  driver of LLM performance in a probabilistic reasoning task. It is open whether thinking
-  modes also improve prediction of *human* choices here.
-- **Model scale.** Compare Haiku, Sonnet and Opus with thinking held fixed.
+  driver of LLM performance in a probabilistic reasoning task. Here, raising Sonnet's effort from
+  `low` to `high` gave a small gain. The pre-registered `max`-effort run (about 4,000 thinking
+  tokens per call) is still open.
+- **Model scale.** The large Haiku-to-Sonnet gain was found in exploratory data. It should be
+  confirmed on fresh participants, together with Opus, at a matched effort level.
 - **Token-likelihood scoring.** Score an open-weight model by choice-token likelihood instead
   of stated probabilities.
 - **The probe experiment** described above.
@@ -418,9 +538,10 @@ in three steps:
   other paradigms. The shared payoff schedule means the evaluation window covers the same phase
   of the task for everyone. The confirmatory sample has 60 participants with 20 evaluation
   trials each. Non-significant differences should not be read as equivalence.
-- **Model and prompt.** Only one model, the smallest tier, was tested, with one prompt and
-  default decoding, and no thinking or few-shot examples. The prompt was not tuned on the
-  outcomes.
+- **Model and prompt.** The confirmatory study tested only the smallest model, with one prompt,
+  default CLI settings and no few-shot examples. Sonnet was tested only in exploratory data.
+  Thinking cannot be disabled on these models, so effort is a graded manipulation verified by
+  measured thinking tokens. The prompt was not tuned on the outcomes.
 - **Baselines.**
   - With continuous payoffs, defining a win as a reward ≥ the previous reward is a noisy proxy,
     and it makes WSLS a weak baseline. The mean ε is 0.69 in the confirmatory sample, where 2
@@ -432,8 +553,9 @@ in three steps:
     in context.
   - The calibration, recency and error analyses were motivated by the pilot. They were
     specified before the confirmatory data were collected.
-- **Contamination.** Psych-101 is public, so parts may appear in the LLM's pretraining data. Given
-  the result, it evidently did not help.
+- **Contamination.** Psych-101 is public, so parts may appear in the LLMs' pretraining data. It
+  evidently did not help Haiku. For Sonnet's much better predictions, contamination cannot be
+  ruled out.
 - **Serial dependence.** Evaluation trials are consecutive and serially dependent, which is why
   inference is done at the participant level.
 
@@ -444,18 +566,20 @@ python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 pytest                         # offline tests
 python run_all.py --cost-check # optional: Claude on 2 confirmatory participants, call statistics
-python run_all.py              # pilot, all-eligible baselines, confirmatory run, analyses, figures
+python run_all.py --cost-check-effort high  # optional: Sonnet at one effort level, 2 participants
+python run_all.py              # pilot, baselines, confirmatory run, exploratory comparison, figures
 ```
 
 `run_all.py` streams Psych-101 once and keeps only the `bahrami2020four` rows in `data/`. It
 needs a logged-in Claude Code CLI and removes `ANTHROPIC_API_KEY` from the subprocess, so the
 CLI uses the subscription. Responses cached in `.cache/claude/` are reused, so a rerun makes no
-new calls. The cache is not distributed, so a fresh clone makes about 1,600 calls, and its
-Claude numbers will differ slightly because sampling is stochastic.
+new calls. The cache is not distributed, so a fresh clone makes about 1,600 Haiku calls and
+1,200 Sonnet calls, and its Claude numbers will differ slightly because sampling is stochastic.
 
 The pipeline writes per-trial predictions, summary tables and statistical tests to `results/`.
-The pilot files are at the top level and the confirmatory files are in
-`results/confirmatory/`. It also regenerates the five figures in `figures/`.
+The pilot files are at the top level, the confirmatory files are in `results/confirmatory/`,
+and the exploratory files are in `results/exploratory/`. It also regenerates the six figures in
+`figures/`.
 
 ## References
 

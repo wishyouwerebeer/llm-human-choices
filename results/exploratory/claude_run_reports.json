@@ -1,0 +1,65 @@
+{
+  "Claude (Sonnet, effort low)": {
+    "model_alias": "sonnet",
+    "reported_models": [
+      "claude-sonnet-5-5"
+    ],
+    "n_participants": 30,
+    "n_predictions": 600,
+    "n_cli_calls_total": 600,
+    "n_cli_calls_this_run": 0,
+    "cache_hits_this_run": 600,
+    "n_malformed_retries": 0,
+    "n_parse_failures": 0,
+    "mean_seconds_per_call": 2.4438527758916218,
+    "total_input_tokens": 1410412,
+    "total_output_tokens": 25598,
+    "total_thinking_tokens": 4177,
+    "mean_output_tokens_per_call": 42.663333333333334,
+    "mean_thinking_tokens_per_call": 6.961666666666667,
+    "calls_with_thinking": 29,
+    "effort": "low"
+  },
+  "Claude (Sonnet, effort high)": {
+    "model_alias": "sonnet",
+    "reported_models": [
+      "claude-sonnet-5-5"
+    ],
+    "n_participants": 30,
+    "n_predictions": 600,
+    "n_cli_calls_total": 600,
+    "n_cli_calls_this_run": 0,
+    "cache_hits_this_run": 600,
+    "n_malformed_retries": 0,
+    "n_parse_failures": 0,
+    "mean_seconds_per_call": 2.9707493738333386,
+    "total_input_tokens": 1410459,
+    "total_output_tokens": 67519,
+    "total_thinking_tokens": 46203,
+    "mean_output_tokens_per_call": 112.53166666666667,
+    "mean_thinking_tokens_per_call": 77.005,
+    "calls_with_thinking": 353,
+    "effort": "high"
+  },
+  "Claude (Haiku)": {
+    "model_alias": "haiku",
+    "reported_models": [
+      "claude-haiku-5-5"
+    ],
+    "n_participants": 30,
+    "n_predictions": 600,
+    "n_cli_calls_total": 605,
+    "n_cli_calls_this_run": 0,
+    "cache_hits_this_run": 0,
+    "n_malformed_retries": 5,
+    "n_parse_failures": 1,
+    "mean_seconds_per_call": 1.8895824180161658,
+    "total_input_tokens": 1434818,
+    "total_output_tokens": 23361,
+    "total_thinking_tokens": 1623,
+    "mean_output_tokens_per_call": 38.61322314049587,
+    "mean_thinking_tokens_per_call": 2.6826446280991734,
+    "calls_with_thinking": 6,
+    "effort": null
+  }
+}

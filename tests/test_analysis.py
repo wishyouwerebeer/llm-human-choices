@@ -29,11 +29,11 @@ def test_holm():
 
 def test_exploratory_tests_structure_and_holm():
     import pandas as pd
-    from src.analysis import (LLM, SONNET_LOW, SONNET_MAX, calibrated_label, exploratory_tests)
+    from src.analysis import (LLM, SONNET_HIGH, SONNET_LOW, SONNET_MAX, calibrated_label, exploratory_tests)
     rng = np.random.default_rng(0)
     rows = []
     for pid in range(12):
-        for m, shift in [(LLM, 0.0), (SONNET_LOW, -0.2), (SONNET_MAX, -0.2)]:
+        for m, shift in [(LLM, 0.0), (SONNET_LOW, -0.2), (SONNET_HIGH, -0.2)]:
             for lab in (m, calibrated_label(m)):
                 rows.append({"participant": str(pid), "model": lab,
                              "nll": 1.4 + shift + rng.normal(0, 0.05),

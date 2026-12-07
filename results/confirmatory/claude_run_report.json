@@ -12,5 +12,10 @@
   "n_parse_failures": 1,
   "mean_seconds_per_call": 1.9000959137598146,
   "total_input_tokens": 2870198,
-  "total_output_tokens": 47457
+  "total_output_tokens": 47457,
+  "total_thinking_tokens": 4189,
+  "mean_output_tokens_per_call": 39.31814415907208,
+  "mean_thinking_tokens_per_call": 3.4705882352941178,
+  "calls_with_thinking": 13,
+  "effort": null
 }

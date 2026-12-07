@@ -22,8 +22,9 @@ COLORS = {"Human": "#4a4a4a", "Uniform": "#b8b8b8", "WSLS": "#e6a23c",
           "Q-learning": "#5b8fd9", "Sticky Q-learning": "#2c5aa0", LLM: "#c8553d",
           LLM_CAL: "#e8a090"}
 SONNET_LOW = "Claude (Sonnet, effort low)"
-SONNET_MAX = "Claude (Sonnet, effort max)"
-EXPLORATORY_LLMS = [LLM, SONNET_LOW, SONNET_MAX]
+SONNET_HIGH = "Claude (Sonnet, effort high)"
+SONNET_MAX = "Claude (Sonnet, effort max)"  # pre-registered; full run postponed (usage limits)
+EXPLORATORY_LLMS = [LLM, SONNET_LOW, SONNET_HIGH]
 
 
 def calibrated_label(llm: str) -> str:
@@ -33,7 +34,7 @@ def calibrated_label(llm: str) -> str:
 EXPLORATORY_ORDER = (["Uniform", "WSLS", "Q-learning", "Sticky Q-learning"]
                      + [m for llm in EXPLORATORY_LLMS for m in (llm, calibrated_label(llm))])
 COLORS.update({SONNET_LOW: "#7b5ea7", calibrated_label(SONNET_LOW): "#b9a6d4",
-               SONNET_MAX: "#3c8d5a", calibrated_label(SONNET_MAX): "#9ccaa9"})
+               SONNET_HIGH: "#3c8d5a", calibrated_label(SONNET_HIGH): "#9ccaa9"})
 SAMPLE_COLORS = {"Pilot": "#b8b8b8", "Confirmatory": "#c8553d", "Pooled": "#4a4a4a"}
 
 
@@ -147,7 +148,7 @@ def hypothesis_tests(psums: dict[str, pd.DataFrame]) -> pd.DataFrame:
 # Exploratory family (added after the confirmatory run): (contrast, A, B, metric); A - B
 EXPLORATORY_TESTS = [
     (contrast, a, b, metric)
-    for contrast, a, b in [("Model scale", SONNET_LOW, LLM), ("Effort", SONNET_MAX, SONNET_LOW)]
+    for contrast, a, b in [("Model scale", SONNET_LOW, LLM), ("Effort", SONNET_HIGH, SONNET_LOW)]
     for metric in ["nll", "nll_calibrated", "accuracy"]
 ]
 
@@ -179,7 +180,7 @@ def win_counts(psum: pd.DataFrame) -> pd.Series:
     return best.value_counts().reindex(wide.columns, fill_value=0)
 
 
-def wsls_signatures(pred: pd.DataFrame) -> pd.DataFrame:
+def wsls_signatures(pred: pd.DataFrame, order: list[str] | None = None) -> pd.DataFrame:
     """Win-stay and lose-shift rates on evaluation trials: empirical for humans, and
     implied by each model's predicted probability of repeating the previous choice.
     Pooled over trials; 95% CI by bootstrap over participants."""
@@ -187,7 +188,8 @@ def wsls_signatures(pred: pd.DataFrame) -> pd.DataFrame:
     pred = pred.dropna(subset=["prev_win"])
     base = pred[pred.model == pred.model.iloc[0]]
     sources = [("Human", base, "human_stay")] + [
-        (m, pred[pred.model == m], "p_stay") for m in MODEL_ORDER if m in pred.model.unique()]
+        (m, pred[pred.model == m], "p_stay") for m in (order or MODEL_ORDER)
+        if m in pred.model.unique()]
     for name, d, col in sources:
         for cond, win in [("win-stay", True), ("lose-shift", False)]:
             sub = d[d.prev_win == win]

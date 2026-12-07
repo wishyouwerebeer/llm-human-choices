@@ -2,7 +2,7 @@
 
     python run_all.py               # everything (Claude responses come from the cache when present)
     python run_all.py --cost-check  # Claude on the first 2 confirmatory participants, report call stats
-    python run_all.py --cost-check-exploratory  # Sonnet (effort low / max) on 2 participants each
+    python run_all.py --cost-check-effort high  # Sonnet at one effort level on 2 participants
     python run_all.py --workers 1   # sequential Claude calls (default: 2 in parallel)
 
 Samples: the exploratory pilot (20 participants, seed 42; outputs in results/*.csv) and the
@@ -33,7 +33,10 @@ FIGURES = ROOT / "figures"
 
 
 # Exploratory model comparison (added after the confirmatory run): Sonnet at two effort levels
-EXPLORATORY_CONDITIONS = [(A.SONNET_LOW, "sonnet", "low"), (A.SONNET_MAX, "sonnet", "max")]
+EXPLORATORY_CONDITIONS = [(A.SONNET_LOW, "sonnet", "low"), (A.SONNET_HIGH, "sonnet", "high")]
+# Effort max was pre-registered and passed its 2-participant cost check (~4,000 thinking tokens
+# per call), but its full run was postponed because of subscription usage limits.
+COST_CHECK_LABELS = {"low": A.SONNET_LOW, "high": A.SONNET_HIGH, "max": A.SONNET_MAX}
 N_EXPLORATORY = 30  # first 30 of the 60 confirmatory participants
 
 
@@ -139,6 +142,8 @@ def run_exploratory(confirmatory, conf_pred, conf_params, workers):
     psum.to_csv(EXP / "participant_summary.csv", index=False)
     msum = A.model_summary(psum, order=A.EXPLORATORY_ORDER)
     msum.to_csv(EXP / "model_summary.csv", index=False)
+    A.wsls_signatures(pred, order=A.EXPLORATORY_ORDER).to_csv(EXP / "wsls_signatures.csv",
+                                                             index=False)
     tests = A.exploratory_tests(psum)
     tests.to_csv(EXP / "comparison_tests.csv", index=False)
     pd.DataFrame([{"condition": k, "mean_T": np.mean(list(v.values())),
@@ -269,8 +274,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--cost-check", action="store_true",
                     help="Claude on the first 2 confirmatory participants; report call stats")
-    ap.add_argument("--cost-check-exploratory", action="store_true",
-                    help="Sonnet (effort low and max) on the first 2 confirmatory participants")
+    ap.add_argument("--cost-check-effort", choices=["low", "high", "max"],
+                    help="Sonnet at this effort on the first 2 confirmatory participants")
     ap.add_argument("--workers", type=int, default=2, choices=[1, 2])
     args = ap.parse_args()
     pd.set_option("display.width", 160)
@@ -279,18 +284,20 @@ def main():
     FIGURES.mkdir(exist_ok=True)
 
     confirmatory = sample_confirmatory()
-    if args.cost_check_exploratory:
+    if args.cost_check_effort:
         sub = confirmatory[:2]
-        reports = {}
-        for label, model, effort in EXPLORATORY_CONDITIONS:
-            print(f"Cost check {label}: participants {[p.pid for p in sub]}", flush=True)
-            t0 = time.time()
-            out, predictor = run_claude(sub, args.workers, model=model, effort=effort)
-            reports[label] = {**claude_report(predictor, out, len(sub)),
-                              "wall_clock_seconds": time.time() - t0}
-        print(json.dumps(reports, indent=2))
-        (RESULTS / "exploratory").mkdir(parents=True, exist_ok=True)
-        (RESULTS / "exploratory" / "cost_check_report.json").write_text(json.dumps(reports, indent=2))
+        label = COST_CHECK_LABELS[args.cost_check_effort]
+        print(f"Cost check {label}: participants {[p.pid for p in sub]}", flush=True)
+        t0 = time.time()
+        out, predictor = run_claude(sub, args.workers, model="sonnet", effort=args.cost_check_effort)
+        report = {**claude_report(predictor, out, len(sub)), "wall_clock_seconds": time.time() - t0}
+        print(json.dumps(report, indent=2))
+        path = RESULTS / "exploratory" / "cost_check_report.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        reports = json.loads(path.read_text()) if path.exists() else {}
+        if report["n_cli_calls_this_run"] > 0 or label not in reports:  # keep first-run timings
+            reports[label] = report
+        path.write_text(json.dumps(reports, indent=2))
         return
     if args.cost_check:
         sub = confirmatory[:2]

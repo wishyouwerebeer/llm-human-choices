@@ -1,0 +1,68 @@
+{
+  "Claude (Sonnet, effort low)": {
+    "model_alias": "sonnet",
+    "reported_models": [
+      "claude-sonnet-5-5"
+    ],
+    "n_participants": 2,
+    "n_predictions": 40,
+    "n_cli_calls_total": 40,
+    "n_cli_calls_this_run": 40,
+    "cache_hits_this_run": 0,
+    "n_malformed_retries": 0,
+    "n_parse_failures": 0,
+    "mean_seconds_per_call": 2.43547642827034,
+    "total_input_tokens": 93370,
+    "total_output_tokens": 1764,
+    "total_thinking_tokens": 368,
+    "mean_output_tokens_per_call": 44.1,
+    "mean_thinking_tokens_per_call": 9.2,
+    "calls_with_thinking": 3,
+    "effort": "low",
+    "wall_clock_seconds": 49.01237201690674
+  },
+  "Claude (Sonnet, effort max)": {
+    "model_alias": "sonnet",
+    "reported_models": [
+      "claude-sonnet-5-5"
+    ],
+    "n_participants": 2,
+    "n_predictions": 40,
+    "n_cli_calls_total": 40,
+    "n_cli_calls_this_run": 40,
+    "cache_hits_this_run": 0,
+    "n_malformed_retries": 0,
+    "n_parse_failures": 0,
+    "mean_seconds_per_call": 31.120251029729843,
+    "total_input_tokens": 93367,
+    "total_output_tokens": 161788,
+    "total_thinking_tokens": 160388,
+    "mean_output_tokens_per_call": 4044.7,
+    "mean_thinking_tokens_per_call": 4009.7,
+    "calls_with_thinking": 40,
+    "effort": "max",
+    "wall_clock_seconds": 624.6404149532318
+  },
+  "Claude (Sonnet, effort high)": {
+    "model_alias": "sonnet",
+    "reported_models": [
+      "claude-sonnet-5-5"
+    ],
+    "n_participants": 2,
+    "n_predictions": 40,
+    "n_cli_calls_total": 40,
+    "n_cli_calls_this_run": 40,
+    "cache_hits_this_run": 0,
+    "n_malformed_retries": 0,
+    "n_parse_failures": 0,
+    "mean_seconds_per_call": 3.262931227684021,
+    "total_input_tokens": 93362,
+    "total_output_tokens": 5924,
+    "total_thinking_tokens": 4524,
+    "mean_output_tokens_per_call": 148.1,
+    "mean_thinking_tokens_per_call": 113.1,
+    "calls_with_thinking": 36,
+    "effort": "high",
+    "wall_clock_seconds": 65.65199828147888
+  }
+}
