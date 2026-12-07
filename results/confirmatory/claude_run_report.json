@@ -1,0 +1,16 @@
+{
+  "model_alias": "haiku",
+  "reported_models": [
+    "claude-haiku-5-5"
+  ],
+  "n_participants": 60,
+  "n_predictions": 1200,
+  "n_cli_calls_total": 1207,
+  "n_cli_calls_this_run": 0,
+  "cache_hits_this_run": 1200,
+  "n_malformed_retries": 7,
+  "n_parse_failures": 1,
+  "mean_seconds_per_call": 1.9000959137598146,
+  "total_input_tokens": 2870198,
+  "total_output_tokens": 47457
+}

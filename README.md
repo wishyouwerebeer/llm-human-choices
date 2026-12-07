@@ -5,22 +5,37 @@ participant's task instructions and trial-by-trial history, predicts that partic
 choice better than classic reinforcement-learning models. Following the model-comparison setup
 of Binz et al. (2025), "A foundation model to predict and capture human cognition" (*Nature*),
 which introduced the Psych-101 dataset and the Centaur model, it compares the LLM with
-cognitive models on held-out human choices in a single Psych-101 task. Unlike Centaur, the LLM here is not fine-tuned on Psych-101, and it is scored on probabilities
-it states in text rather than on the likelihoods it assigns to choice tokens.
+cognitive models on held-out human choices in a single Psych-101 task. Unlike Centaur, the LLM
+here is not fine-tuned on Psych-101, and it is scored on probabilities it states in text rather
+than on the likelihoods it assigns to choice tokens.
 
 ## Summary
 
-Claude Haiku (`claude-haiku-5-5`), used zero-shot and asked to state next-choice probabilities,
-was compared with four baselines on the four-armed restless bandit `bahrami2020four` from
-Psych-101. The comparison covered 20 participants and 400 held-out evaluation trials. The mean
-negative log-likelihood (NLL) of the human choices was 0.995 for sticky Q-learning, 1.032 for
-Q-learning, 1.286 for win-stay / lose-shift (WSLS), 1.386 for uniform guessing and 1.468 for
-Claude. Both Q-learning models predicted significantly better than Claude (Holm-adjusted Wilcoxon
-p = 0.005 for Q-learning and p = 0.015 for sticky Q-learning). Claude's NLL was not
-significantly different from uniform guessing (mean difference +0.08, 95% CI −0.06 to 0.21,
-p = 0.26). In this setting, zero-shot Claude Haiku did not predict human choices better than
-classic cognitive models. The result does not speak to fine-tuned models such as Centaur or to
-token-likelihood scoring.
+Claude Haiku (`claude-haiku-5-5`) was used zero-shot and asked to state next-choice
+probabilities on the four-armed restless bandit `bahrami2020four` from Psych-101. The study ran
+in two stages:
+- an exploratory pilot of 20 participants;
+- a pre-specified confirmatory sample of 60 fresh participants (1,200 evaluation trials).
+
+In the confirmatory sample, the mean NLL of the human choices was:
+
+| Model | Mean NLL |
+|---|---|
+| Sticky Q-learning | 0.882 |
+| Q-learning | 1.000 |
+| Win-stay / lose-shift (WSLS) | 1.219 |
+| Uniform | 1.386 |
+| Claude | 1.449 |
+
+**Primary result.** Both Q-learning models predicted significantly better than Claude (Holm-adjusted Wilcoxon p < 10⁻⁶ for each).
+
+**Claude vs uniform.** Claude's raw NLL was not significantly different from uniform (p_Holm = 0.23). After cross-validated temperature scaling (T ≈ 2.4), Claude's NLL fell to 1.287. That is significantly better than uniform (p_Holm = 0.010), though still worse than every cognitive model. So Claude's stated probabilities do carry some information, but they are strongly overconfident.
+
+**What Claude tracks.** Claude's predictions tracked an option's *cumulative* mean reward, whereas humans' choices tracked *recency-weighted* value. The pre-specified hypothesis that Claude weights cumulative history more than humans do is supported.
+
+**Where Claude loses most.** Its losses relative to sticky Q-learning are largest for participants who repeat their choices most often.
+
+These results apply to zero-shot stated probabilities from one small model. They do not speak to fine-tuned models such as Centaur, or to token-likelihood scoring.
 
 ## Confirmatory study: pre-specified plan
 
@@ -87,14 +102,11 @@ evaluated on all 779 eligible participants. This needs no Claude calls.
 ## Data
 
 The data come from [`marcelbinz/Psych-101`](https://huggingface.co/datasets/marcelbinz/Psych-101)
-(Apache-2.0). Its public file `prompts_training.jsonl` contains 76 experiments, with one row per
-participant (`text`, `experiment`, `participant`). The human's choices are enclosed in `<<…>>`.
-
-The task is `bahrami2020four/exp.csv`, a four-armed restless bandit (original data: Bahrami &
-Navajas, 2020, as cited in Psych-101; the paradigm of Daw et al., 2006). On each trial the
-participant presses one of four keys and receives between 1 and 98 points. The payoffs of the
-arms drift over time. The dataset has 869 participants with up to 150 trials each. The option
-letters differ for each participant:
+(Apache-2.0). Its public file `prompts_training.jsonl` contains 76 experiments, one row per
+participant, with the human's choices enclosed in `<<…>>`. The task is `bahrami2020four`, a
+four-armed restless bandit (Bahrami & Navajas, 2020; the paradigm of Daw et al., 2006). It has
+869 participants and up to 150 trials each, with rewards of 1–98 points and drifting payoffs.
+The option letters are randomised per participant:
 
 ```
 You will be asked to repeatedly choose between four different options labeled L, G, O, and U.
@@ -103,52 +115,40 @@ Each time you select an option, you will get a different number of points.
 Your goal is to win as many points as possible.
 
 You press <<L>> and get 84.0 points.
-You press <<G>> and get 90.0 points.
 ...
 ```
 
-I chose this task because it has a single scalar reward per trial and one continuous block with
-no hidden context, so standard Q-learning is a well-specified baseline. Every trial line in all
-869 transcripts matches a single regular expression. The other bandit tasks in Psych-101
-interleave several contexts, reset the arms in short games, or report separate gains and losses.
-
-Twenty participants were drawn with `seed=42` from the 779 participants (of 869) who have at
-least 140 trials. The sampled participants have 140–150 trials each.
-
-The letters are randomised, but the position of a label in the instruction sentence corresponds
-to a fixed arm. The payoff schedule also appears to be shared across participants: at a given
-trial and position, rewards vary by only about 3–8 points between participants. During the
-evaluation window, the second-listed arm pays best and receives 52% of choices, while the
-first-listed arm receives 19%.
+I chose this task because it has a single scalar reward per trial and one continuous block, so
+Q-learning is a well-specified baseline. Every trial line in all 869 transcripts matches one
+regular expression. Psych-101 transcripts omit missed trials, so 779 participants with at least
+140 of the 150 trials were treated as eligible. The payoff schedule appears to be shared
+across participants: at a given trial and label position, rewards vary by only 3–8 points.
 
 ## Method
 
-For each participant, the first half of the trials (`n // 2`, i.e. 70–75 trials) is used to fit
-parameters. All models are then evaluated on the same 20 trials: the first 20 trials of the
-second half (trials 71–95, depending on the participant). On each evaluation trial, every model
-predicts a full probability distribution over the four options, using only the trials before
-it.
+For each participant, the cognitive models are fitted on the first half of the trials
+(`n // 2`, 70–75 trials). Every model is then evaluated on the same 20 trials, the first 20 of
+the second half. Each model predicts a full distribution over the four options from the
+earlier trials only.
 
 | Model | Parameters | Description |
 |---|---|---|
 | Uniform | none | 1/4 for every option |
-| WSLS | ε ∈ [0, 1] | Win-stay / lose-shift with lapse ε: `p = (1−ε)·rule + ε/4`. A "win" is a reward ≥ the previous trial's reward; after a loss, the shift probability is split equally among the other three options. |
+| WSLS | ε ∈ [0, 1] | `p = (1−ε)·rule + ε/4`. A "win" is a reward ≥ the previous trial's reward; after a loss, the shift probability is split equally among the other three options. |
 | Q-learning | α ∈ [0, 1], β ∈ [0, 50] | Delta-rule update of the chosen option's value, softmax choice |
-| Sticky Q-learning | α, β, κ ∈ [−5, 5] | Q-learning plus a perseveration bonus κ added to the previous choice's logit |
-| Claude (Haiku) | none (zero-shot) | Stated next-choice probabilities, given instructions plus the full history |
+| Sticky Q-learning | α, β, κ ∈ [−5, 5] | Q-learning plus a perseveration bonus κ on the previous choice |
+| Claude (Haiku) | none (zero-shot) | Stated next-choice probabilities, given the instructions and full history |
 
-The Q-learning models divide rewards by 100 and start every option's value at Q₀ = 0.5, which
-is close to the dataset's mean reward of 58.5 points. No fit reached the β or κ bounds, and 5 of
-20 participants have α at its upper bound of 1.
+The Q-learning models divide rewards by 100 and start every option's value at Q₀ = 0.5, close
+to the dataset's mean reward of 58.5 points. In the confirmatory sample, 4 of 120 Q-model fits
+reached the β bound, 1 reached the κ bound, and 5 of 60 participants have α = 1 in Q-learning.
 
-The cognitive models are fitted to each participant by maximum likelihood on the first half,
-using L-BFGS-B (`scipy.optimize`) from 10 uniform random starts. The fitted model is then run
-forward over the whole sequence, so the learned Q-values and the previous choice carry over
-into the evaluation trials. `results/fitted_parameters.csv` lists the fitted parameters; its
-`fit_nll_sum` column is the summed NLL over the fitting trials.
+The models are fitted by maximum likelihood (L-BFGS-B from 10 random starts) and run forward
+over the whole sequence, so learned values carry over into the evaluation trials. The fitted
+parameters are in `fitted_parameters.csv` files, whose `fit_nll_sum` column is the summed NLL
+over the fitting trials.
 
-Each Claude prediction is one non-interactive call to the Claude Code CLI on a subscription
-(no API key):
+Each Claude prediction is one call to the Claude Code CLI on a subscription (no API key):
 
 ```
 claude -p --model haiku --output-format json --max-turns 1 --tools "" \
@@ -156,189 +156,268 @@ claude -p --model haiku --output-format json --max-turns 1 --tools "" \
        --system-prompt "<short task-neutral system prompt>"
 ```
 
-The call runs from an empty temporary directory, with no tools, MCP servers, settings or
-project files. The CLI reported the model as `claude-haiku-5-5`.
+The call runs from an empty temporary directory. The CLI does not expose a temperature
+setting, so its default decoding settings were used. The prompt has three parts:
+- the Psych-101 instructions;
+- the participant's actual trials 1…t−1, rendered exactly as in Psych-101;
+- a request for only a JSON object mapping each option label to a probability.
 
-The prompt contains the Psych-101 instructions, then the participant's actual trials 1…t−1
-from both halves, rendered exactly as in Psych-101. It ends with a request for only a JSON
-object that maps each option label to a probability. The full prompt is in
-[`src/claude_predictor.py`](src/claude_predictor.py).
+The full prompt is in [`src/claude_predictor.py`](src/claude_predictor.py).
 
-The JSON keys must be exactly the four option labels. Values between 0 and 1 are renormalised
-to sum to 1. Values that sum to between 95 and 105 are read as percentages and divided by 100.
-Any other values, such as negative numbers, are rejected. A rejected response is retried once,
-and if the retry also fails, that trial gets a uniform prediction and is logged as a parse
-failure.
+The keys must be exactly the four labels. Values in [0, 1] are renormalised to sum to 1;
+values summing to 95–105 are read as percentages; anything else is rejected and retried once.
+If the retry also fails, the trial gets a uniform prediction and is logged as a parse failure.
+Responses are cached by SHA-256 of model, system prompt and prompt. CLI and transport errors
+are not cached, so they are retried on the next run. The prompt was frozen before any
+outcome-based evaluation.
 
-All responses are cached under `.cache/claude/`, keyed by SHA-256 of model, system prompt and
-prompt. Successful responses and malformed outputs are cached. CLI or transport errors, such
-as timeouts, are not cached, so they are retried on the next run. The prompt was fixed before
-any outcome-based evaluation, and the 2-participant pilot was used only to check cost and
-parsing.
+The metrics are:
+- mean NLL (probabilities clipped to [1e-6, 1]; chance is ln 4 = 1.386), the primary metric;
+- argmax accuracy with ties split evenly;
+- multi-class Brier score.
 
-All metrics are computed on the 400 evaluation trials (20 participants × 20 trials):
-
-- The primary metric is the mean NLL of the human's choice, with probabilities clipped to
-  [1e-6, 1]; chance is ln 4 = 1.386.
-- Accuracy is the expected argmax accuracy under random tie-breaking. If the choice is one of
-  m options tied for the highest probability, the trial scores 1/m, so a uniform prediction
-  scores exactly 0.25.
-- The Brier score is the multi-class Brier score.
-
-For each metric, I compute the paired per-participant difference between Claude and each other
-model. Each difference gets a 95% bootstrap confidence interval (10,000 resamples of
-participants) and a two-sided Wilcoxon signed-rank test, with p-values Holm-adjusted across the
-four comparisons within each metric. Win counts give the number of participants for whom each
-model has the lowest NLL.
+Inference is at the participant level: paired differences, 95% bootstrap CIs over participants
+(10,000 resamples) and Wilcoxon signed-rank tests with Holm correction.
 
 ## Results
 
-Mean across participants, with 95% bootstrap confidence intervals for NLL:
+**Prediction performance** (mean NLL [95% CI]; accuracy / Brier score in the second line of each cell):
 
-| Model | Mean NLL ↓ | 95% CI | Accuracy ↑ | Brier ↓ |
+| Model | Pilot (n = 20) | Confirmatory (n = 60) | Pooled (n = 80) | All eligible (n = 779) |
 |---|---|---|---|---|
-| Uniform | 1.386 | [1.386, 1.386] | 0.250 | 0.750 |
-| WSLS | 1.286 | [1.243, 1.327] | 0.416 | 0.684 |
-| Q-learning | 1.032 | [0.844, 1.200] | **0.629** | 0.556 |
-| Sticky Q-learning | **0.995** | [0.798, 1.179] | 0.616 | **0.530** |
-| Claude (Haiku) | 1.468 | [1.326, 1.599] | 0.331 | 0.847 |
+| Uniform | 1.386 [1.386, 1.386]<br>0.25 / 0.750 | 1.386 [1.386, 1.386]<br>0.25 / 0.750 | 1.386 [1.386, 1.386]<br>0.25 / 0.750 | 1.386 [1.386, 1.386]<br>0.25 / 0.750 |
+| WSLS | 1.286 [1.243, 1.327]<br>0.42 / 0.684 | 1.219 [1.190, 1.247]<br>0.49 / 0.633 | 1.235 [1.211, 1.260]<br>0.47 / 0.646 | 1.262 [1.254, 1.270]<br>0.45 / 0.663 |
+| Q-learning | 1.032 [0.844, 1.200]<br>0.63 / 0.556 | 1.000 [0.887, 1.112]<br>0.60 / 0.526 | 1.008 [0.911, 1.103]<br>0.61 / 0.534 | 1.079 [1.050, 1.108]<br>0.58 / 0.576 |
+| Sticky Q-learning | 0.995 [0.798, 1.179]<br>0.62 / 0.530 | 0.882 [0.771, 0.997]<br>0.68 / 0.459 | 0.910 [0.813, 1.009]<br>0.66 / 0.477 | 1.022 [0.988, 1.056]<br>0.60 / 0.536 |
+| Claude (Haiku) | 1.468 [1.326, 1.599]<br>0.33 / 0.847 | 1.449 [1.320, 1.569]<br>0.32 / 0.857 | 1.454 [1.352, 1.550]<br>0.32 / 0.854 | — |
+| Claude (Haiku, calibrated) | 1.322 [1.265, 1.375]<br>0.33 / 0.728 | 1.287 [1.228, 1.340]<br>0.32 / 0.715 | 1.294 [1.248, 1.336]<br>0.32 / 0.717 | — |
 
-Claude's mean NLL and Brier score are worse than uniform's, but the paired tests do not show a
-reliable difference: the NLL difference is +0.08 (95% CI −0.06 to 0.21, p = 0.26), and Claude
-has the lower NLL for 8 of 20 participants. Its accuracy is slightly above chance (0.33 vs 0.25,
-p = 0.16, not significant). Together, these results suggest that Claude's stated probabilities
-sometimes point to the right option but are poorly calibrated.
+The cognitive-model results for the confirmatory 60 are identical whether they come from the
+confirmatory run or from the all-eligible fits. The all-eligible column shows that the
+confirmatory sample's baselines are typical, if slightly better than average.
 
-Paired differences in mean NLL (Claude minus the other model; positive means Claude is worse):
+**Pre-specified tests** (Claude minus comparison model; positive NLL and Brier differences mean Claude is worse, and positive accuracy differences mean Claude is better):
 
-| Compared with | Mean Δ NLL | 95% bootstrap CI | Wilcoxon p | p (Holm) | Claude better in |
-|---|---|---|---|---|---|
-| Uniform | +0.082 | [−0.060, 0.212] | 0.261 | 0.261 | 8 / 20 |
-| WSLS | +0.183 | [0.030, 0.328] | 0.040 | 0.080 | 6 / 20 |
-| Q-learning | +0.437 | [0.203, 0.692] | 0.001 | 0.005 | 5 / 20 |
-| Sticky Q-learning | +0.474 | [0.214, 0.747] | 0.005 | 0.015 | 7 / 20 |
+| Family | Comparison | Metric | Pilot Δ [95% CI] | Confirmatory Δ [95% CI] | Confirmatory p (Holm) | Pooled Δ [95% CI] |
+|---|---|---|---|---|---|---|
+| Primary | Sticky Q-learning | NLL | +0.47 [+0.21, +0.75] | +0.57 [+0.38, +0.74] | 1.0e-07 | +0.54 [+0.39, +0.69] |
+| Primary | Q-learning | NLL | +0.44 [+0.20, +0.69] | +0.45 [+0.26, +0.62] | 7.5e-07 | +0.45 [+0.29, +0.59] |
+| Secondary | Uniform | NLL | +0.08 [-0.06, +0.21] | +0.06 [-0.07, +0.18] | 0.227 | +0.07 [-0.03, +0.16] |
+| Secondary | Uniform | NLL (calibrated) | -0.06 [-0.12, -0.01] | -0.10 [-0.16, -0.05] | 0.010 | -0.09 [-0.14, -0.05] |
+| Secondary | Uniform | Accuracy | +0.08 [-0.02, +0.19] | +0.07 [+0.002, +0.14] | 0.296 | +0.07 [+0.01, +0.13] |
+| Secondary | Uniform | Brier | +0.10 [-0.01, +0.20] | +0.11 [+0.02, +0.19] | 0.018 | +0.10 [+0.04, +0.17] |
+| Secondary | WSLS | NLL | +0.18 [+0.03, +0.33] | +0.23 [+0.10, +0.35] | 0.002 | +0.22 [+0.11, +0.32] |
+| Secondary | WSLS | NLL (calibrated) | +0.04 [-0.03, +0.10] | +0.07 [+0.01, +0.13] | 0.018 | +0.06 [+0.01, +0.11] |
+| Secondary | WSLS | Accuracy | -0.09 [-0.20, +0.03] | -0.18 [-0.25, -0.10] | 3.9e-04 | -0.15 [-0.22, -0.09] |
+| Secondary | WSLS | Brier | +0.16 [+0.05, +0.28] | +0.22 [+0.14, +0.31] | 6.3e-05 | +0.21 [+0.14, +0.28] |
 
-Brier score and accuracy show the same pattern. On both, Claude is significantly worse than
-both Q-learning models and not significantly different from uniform. The one exception is that
-Claude's Brier score is significantly worse than WSLS's (p_Holm = 0.04). The full table is in
-`results/paired_stats.csv`.
+**Primary hypotheses.** Both are confirmed: Claude predicts worse than sticky Q-learning and
+than Q-learning.
 
-By lowest mean NLL, the best model per participant was sticky Q-learning for 12 participants,
-Claude for 5, WSLS for 2, Q-learning for 1 and uniform for none.
+**Secondary hypotheses.**
+- *Claude vs uniform.* Raw NLL is not significantly different. Calibrated NLL is significantly
+  better than uniform. The Brier score is significantly worse than uniform.
+- *Accuracy vs uniform.* The bootstrap CI only just excludes 0, but the pre-specified Wilcoxon
+  test is not significant (p = 0.30). I treat this difference as unresolved.
+- *Claude vs WSLS.* Claude is worse on all four measures, including after calibration.
 
-![Mean NLL per model](figures/fig1_model_nll.png)
+Sticky Q-learning was the best model for 32 of the 60 confirmatory participants, followed by
+Q-learning (16), Claude (6), WSLS (5) and uniform (1).
 
-*Figure 1. Mean negative log-likelihood per trial of the human's choice on the 400 evaluation
-trials (lower is better). Error bars are 95% bootstrap confidence intervals over participants.
-Uniform equals chance (ln 4 = 1.386).*
+![Mean NLL per model and sample](figures/fig1_model_nll.png)
 
-![Per-participant NLL, Claude vs sticky Q-learning](figures/fig2_participant_scatter.png)
+*Figure 1. Out-of-sample NLL per trial by model and sample, with 95% bootstrap CIs over
+participants. The dashed line is chance (ln 4). "Calibrated" is Claude after
+leave-one-participant-out temperature scaling.*
 
-*Figure 2. Mean NLL per participant for sticky Q-learning (the best cognitive baseline) against
-Claude. Points below the diagonal are participants for whom Claude predicts better; this holds
-for 7 of 20 participants.*
+![Per-participant NLL](figures/fig2_participant_scatter.png)
 
-On the evaluation trials, humans stayed after a win 61% of the time and shifted after a loss
-61% of the time; overall they repeated their previous choice on 50% of trials. Claude's
-predictions imply a win-stay rate of only 36% (95% CI 29–42%) and a lose-shift rate of 67%. In
-other words, Claude underestimates how often people repeat a choice: its predictions are more
-exploratory and switch-prone than the humans' behaviour, not more "rational". The fitted RL
-models also underestimate win-stay (41–44%), but by less, and they match lose-shift closely
-(61–64%).
+*Figure 2. Mean NLL per participant, sticky Q-learning vs Claude. Points below the diagonal
+favour Claude. Hollow points are pilot participants.*
+
+**Calibration.** The cross-validated temperature is T ≈ 2.4 (2.29–2.49 across confirmatory folds;
+mean 2.5 in the pilot), so Claude's probabilities must be substantially flattened to be
+calibrated. Claude assigned less than 0.1 to the human's actual choice on 14% of confirmatory
+trials, compared with 5% for sticky Q-learning. Calibration removes most of Claude's
+disadvantage against uniform, but only about a third of its gap to Q-learning (raw 1.449 →
+calibrated 1.287, vs 1.000). The remaining gap is weak prediction, not just overconfidence.
+
+**Behavioural signatures (confirmatory).**
+
+| Rate | Humans | Claude | Sticky Q-learning |
+|---|---|---|---|
+| Win-stay | 80% | 35% | 54% |
+| Lose-shift | 41% | 65% | 53% |
+| Overall repeat rate | 70% | | |
+
+Claude's predictions are much more switch-prone than the people they describe, and so, to a
+lesser degree, are all the fitted models.
 
 ![Win-stay / lose-shift](figures/fig3_wsls_behavior.png)
 
-*Figure 3. Human win-stay and lose-shift rates on the evaluation trials, compared with the
-rates implied by each model's predicted probability of repeating the previous choice. A trial
-counts as a win if its reward is at least the previous trial's reward. Error bars are 95%
-bootstrap confidence intervals over participants.*
+*Figure 3. Human win-stay and lose-shift rates (confirmatory evaluation trials) compared with the
+rates implied by each model's probability of repeating the previous choice. A trial counts as
+a win if its reward is at least the previous trial's reward. Error bars are 95% bootstrap CIs
+over participants.*
 
-Across all 400 evaluation trials, Claude assigned less than 0.1 to the human's actual choice on
-14% of trials, against 4.8% for sticky Q-learning. Under the log score, these confident misses
-are what push its mean NLL above chance.
+**Recency vs cumulative value (confirmatory).** The two standardised predictors correlate at
+r = 0.67.
 
-For example, the three participants that sticky Q-learning predicts best (413, 434 and 492, each with NLL ≈ 0.09) each exploited one
-arm for about 55 trials. After that arm's payoff declined, each switched to a second arm and
-chose it on all 20 evaluation trials. For all three, Claude put 0.7–0.8 on the arm they had just
-left, which had the highest long-run average reward (NLL 1.6–2.0). This suggests Claude may
-weight cumulative history over recent outcomes, which is a poor fit for a restless bandit where
-recency-weighted learning is needed. This hypothesis comes from three hand-picked cases. Testing
-it would require, for example, regressing Claude's predictions on recency-weighted and
-cumulative reward averages across all trials.
+| Weight | Humans | Claude |
+|---|---|---|
+| Cumulative mean, β_cum | −0.01 [−0.29, 0.26] | 1.14 [1.04, 1.25] |
+| Recency-weighted Q-value, β_rec | 1.40 [1.07, 1.82] | −0.25 [−0.36, −0.15] |
+| Share on cumulative, ρ | −0.00 [−0.16, 0.18] | 0.82 [0.77, 0.88] |
 
-The 400 predictions took 406 CLI calls, at a mean of 1.8 seconds per call. Six responses added
-an extra key (for example `"_note"`) and were retried; five of those retries succeeded, and one
-prediction fell back to uniform. Input totalled about 0.96M tokens and output about 22k tokens
-(`results/claude_run_report.json`).
+The difference ρ_Claude − ρ_human = 0.83 [0.64, 0.99] lies entirely above 0. By the
+pre-specified rule, **"Claude weights cumulative history more than humans do" is supported.**
+Two caveats apply:
+- The Q-values use each participant's own fitted α, which favours the recency predictor for the
+  humans.
+- Because the predictors are correlated, Claude's negative β_rec should be read as conditional
+  on the cumulative mean.
+
+The pooled sample gives the same picture (Δρ = 0.86 [0.70, 1.00]).
+
+![Recency vs cumulative weights](figures/fig4_recency_logit.png)
+
+*Figure 4. Pooled conditional-logit weights (per SD) for the cumulative mean and the
+recency-weighted Q-value, fitted to the humans' choices and to Claude's probability vectors
+(confirmatory sample). Error bars are participant-clustered bootstrap 95% CIs (2,000
+resamples).*
+
+**Error analysis (confirmatory).** Claude's NLL disadvantage relative to sticky Q-learning grows
+with how often a participant repeats their previous choice (Spearman ρ = 0.44 [0.16, 0.68],
+p = 0.0004, n = 60). This is consistent with its underestimate of win-stay.
+
+Pilot illustration (participants 413, 434 and 492; not a statistical result): each exploited one arm for about 55
+trials, switched to a second arm after the first one's payoff declined, and kept choosing the
+second arm. Claude put 0.7–0.8 on the abandoned arm, which had the highest long-run average.
+
+![Error analysis](figures/fig5_error_analysis.png)
+
+*Figure 5. Each confirmatory participant's repeat rate in the evaluation window against the
+difference between Claude's and sticky Q-learning's NLL. Points above 0 favour sticky
+Q-learning.*
+
+The confirmatory run took 1,207 CLI calls for 1,200 predictions, at a mean of 1.9 s per call.
+There were 7 malformed-output retries and 1 parse failure. Input totalled about 2.9M tokens and
+output about 47k.
+
+## Evaluation concepts used in this project
+
+| Concept | Meaning | Where it is applied |
+|---|---|---|
+| Held-out evaluation | Score predictions only on data not used for fitting | First half fits, second-half trials 1–20 evaluate |
+| Trivial and strong baselines | Bracket the LLM between chance and established models | Uniform and WSLS; Q-learning and sticky Q-learning |
+| Proper scoring rules vs accuracy | NLL and Brier reward honest probabilities; accuracy ignores confidence | NLL is primary; accuracy and Brier are secondary |
+| Calibration | Whether stated probabilities match observed frequencies | Leave-one-participant-out temperature scaling |
+| Participant-level paired inference | Participants, not trials, are the independent units | Paired differences, bootstrap over participants, Wilcoxon |
+| Multiple comparisons (Holm) | Control false positives across a family of tests | 2 primary tests; 8 secondary tests |
+| Sample size and precision | Choose N for a target CI width, not a pilot effect | N = 60 gives about ±0.08 NLL vs uniform |
+| Behavioural signatures | Check whether predictions reproduce qualitative behaviour | Win-stay / lose-shift rates; recency vs cumulative logit |
+| Error analysis | Find where a model fails, not only how much | Repeat rate vs NLL gap; pilot illustrations |
+| Prompt frozen before results | Avoid tuning on the evaluation data | Prompt fixed before the pilot; plan committed before the confirmatory run |
+| Contamination | The test data may be in the model's training data | Psych-101 is public (see Limitations) |
+| Reproducibility | One command, fixed seeds, cached responses | `run_all.py`, seeds 42 and 43, `.cache/claude/` |
+
+## Where mechanistic interpretability would come in
+
+This study is behavioural only, because Claude's internal activations are not accessible.
+Four tools would be needed to look inside a model:
+- The *residual stream* is the running vector representation that each transformer layer reads
+  from and adds to.
+- A *linear probe* is a simple classifier or regression trained on residual-stream activations
+  to test whether a quantity is linearly decodable from them.
+- A *steering vector* is a direction added to the residual stream to push the model's behaviour
+  along it.
+- *Activation patching* replaces activations from one input with those from another to test
+  whether a component causally carries some information.
+
+The natural extension uses an open-weight model, scored by the likelihood of the choice token,
+in three steps:
+1. Train a linear probe on residual-stream activations at each choice position, decoding each
+   option's recency-weighted value and its cumulative mean.
+2. Check which quantity is represented, and at which layers.
+3. Steer or patch along that direction, and test whether the predicted choice probabilities
+   shift as the behavioural analysis above would predict.
+
+## Open problems
+
+- **Extended reasoning.** Guiomar, Torre et al. (2026) find that extended reasoning is the main
+  driver of LLM performance in a probabilistic reasoning task. It is open whether thinking
+  modes also improve prediction of *human* choices here.
+- **Model scale.** Compare Haiku, Sonnet and Opus with thinking held fixed.
+- **Token-likelihood scoring.** Score an open-weight model by choice-token likelihood instead
+  of stated probabilities.
+- **The probe experiment** described above.
+- **A stronger baseline.** Try a Kalman-filter learner with an exploration bonus.
+- **LLM as predictor vs LLM as agent.** This study asks the LLM to predict a human. A separate
+  question is how the LLM behaves when it plays the task itself.
 
 ## Limitations
 
-- This is not a test of Centaur's approach, and it differs from Binz et al. (2025) in the two
+- **Not a test of Centaur's approach.** This study differs from Binz et al. (2025) in the two
   respects most likely to matter.
-  - Centaur is Llama 3.1 70B fine-tuned on Psych-101 transcripts, including this task. Here, a
-    general-purpose LLM is used zero-shot, in context, and sees no choice data from this task
-    beyond the current participant's own history.
-  - Centaur's predictions are scored with the probability the language model assigns to the
-    choice token after `<<`, a distribution trained by gradient descent to match human choice
-    frequencies. Here, Claude states probabilities in JSON, because the CLI does not expose
-    token log-probabilities. Stated probabilities are coarse (often rounded to 0.05, 0.2 or 0.7)
-    and are not trained to be calibrated against human behaviour. Poor calibration, rather than
-    a poor grasp of the task, may explain much of the NLL gap, and the above-chance accuracy is
-    consistent with that.
+  - Centaur is Llama 3.1 70B fine-tuned on Psych-101, including this task. Here, a
+    general-purpose LLM is used zero-shot and in context.
+  - Centaur is scored by choice-token likelihood. Here, Claude states probabilities in JSON,
+    because the CLI exposes no token log-probabilities. Stated probabilities are coarse and
+    untrained for calibration, as the fitted temperature of about 2.4 shows.
   - The study therefore shows that one convenient zero-shot usage pattern does not work well
     for this task. It does not show that LLM-based models of cognition cannot work.
-- The scope is narrow. The study covers a single restless-bandit task, whereas Binz et al.
-  evaluate across many experiments, so its conclusions may not transfer to other paradigms. Its
-  payoff schedule appears to be shared across participants, so the evaluation window covers the
-  same phase of the task for everyone, and results might differ in other phases. With 20
-  participants and 20 evaluation trials each (400 predictions), the confidence intervals are
-  wide. Non-significant differences, such as Claude vs uniform, should not be read as evidence
-  of equivalence.
-- Only one LLM, the smallest tier, was tested with one prompt. Larger Claude models, other
-  wordings, chain-of-thought, or few-shot examples from other participants might perform
-  differently. The prompt was not tuned on the outcomes.
-- The cognitive baselines are standard but simple.
-  - With continuous payoffs, defining a win as a reward ≥ the previous reward is a noisy proxy
-    for a good outcome, and it makes WSLS a weak baseline. The fitted lapse rate is high (mean
-    ε = 0.73), and 2 of 20 participants reached ε = 1, at which point WSLS is identical to
-    uniform.
-  - A Kalman-filter learner with an exploration bonus (as in Daw et al., 2006) would probably be
-    stronger than the Q-learning models.
-  - The cognitive models are fitted on 70–75 trials per participant, whereas the LLM sees the
-    same trials only in context.
-- Psych-101 and the original data are public, so parts may appear in the LLM's pretraining
-  data. Given the result, such contamination evidently did not help here.
-- Evaluation trials are consecutive and serially dependent, which is why inference is done at
-  the participant level.
+- **Scope and sample size.** The study covers one task, so its conclusions may not transfer to
+  other paradigms. The shared payoff schedule means the evaluation window covers the same phase
+  of the task for everyone. The confirmatory sample has 60 participants with 20 evaluation
+  trials each. Non-significant differences should not be read as equivalence.
+- **Model and prompt.** Only one model, the smallest tier, was tested, with one prompt and
+  default decoding, and no thinking or few-shot examples. The prompt was not tuned on the
+  outcomes.
+- **Baselines.**
+  - With continuous payoffs, defining a win as a reward ≥ the previous reward is a noisy proxy,
+    and it makes WSLS a weak baseline. The mean ε is 0.69 in the confirmatory sample, where 2
+    of 60 reach ε = 1 (WSLS becomes uniform), and 0.71 across all eligible participants (58
+    of 779 at ε = 1).
+  - A Kalman-filter learner with an exploration bonus would probably beat the Q-learning
+    models.
+  - The cognitive models are fitted per participant, whereas the LLM sees the same trials only
+    in context.
+  - The calibration, recency and error analyses were motivated by the pilot. They were
+    specified before the confirmatory data were collected.
+- **Contamination.** Psych-101 is public, so parts may appear in the LLM's pretraining data. Given
+  the result, it evidently did not help.
+- **Serial dependence.** Evaluation trials are consecutive and serially dependent, which is why
+  inference is done at the participant level.
 
 ## Reproduction
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-pytest                  # parser, model, metric and prompt/parsing/caching tests (offline)
-python run_all.py       # data → fits → Claude predictions → results/ and figures/
+pytest                         # offline tests
+python run_all.py --cost-check # optional: Claude on 2 confirmatory participants, call statistics
+python run_all.py              # pilot, all-eligible baselines, confirmatory run, analyses, figures
 ```
 
-On the first run, `run_all.py` streams Psych-101 once and saves only the `bahrami2020four` rows
-to `data/`. It needs a logged-in [Claude Code CLI](https://docs.claude.com/en/docs/claude-code)
-and removes `ANTHROPIC_API_KEY` from the subprocess environment, so the CLI uses the
-subscription login. Cached responses in `.cache/claude/` are reused, so a rerun makes no new
-calls. The cache is not distributed with this repository, so a fresh clone makes about 400 new
-calls. Because LLM sampling is stochastic, a fresh clone will produce slightly different Claude
-numbers. `python run_all.py --pilot` runs only the first two participants and reports call
-statistics.
+`run_all.py` streams Psych-101 once and keeps only the `bahrami2020four` rows in `data/`. It
+needs a logged-in Claude Code CLI and removes `ANTHROPIC_API_KEY` from the subprocess, so the
+CLI uses the subscription. Responses cached in `.cache/claude/` are reused, so a rerun makes no
+new calls. The cache is not distributed, so a fresh clone makes about 1,600 calls, and its
+Claude numbers will differ slightly because sampling is stochastic.
 
-The pipeline writes per-trial predictions, summary tables and statistical tests to `results/`
-and regenerates the three figures in `figures/`.
+The pipeline writes per-trial predictions, summary tables and statistical tests to `results/`.
+The pilot files are at the top level and the confirmatory files are in
+`results/confirmatory/`. It also regenerates the five figures in `figures/`.
 
 ## References
 
-- Binz, M., et al. (2025). A foundation model to predict and capture human cognition. *Nature*.
 - Bahrami, B., & Navajas, J. (2020). Four-armed restless bandit data, `bahrami2020four` in
   Psych-101 (as cited in Binz et al., 2025).
+- Binz, M., et al. (2025). A foundation model to predict and capture human cognition. *Nature*.
 - Daw, N. D., O'Doherty, J. P., Dayan, P., Seymour, B., & Dolan, R. J. (2006). Cortical
   substrates for exploratory decisions in humans. *Nature*, 441, 876–879.
+- Guiomar, G., Torre, E., Shavina, V., Moure, P., Giulianelli, M., Liu, S.-C., & Mante, V.
+  (2026). Reasoning under uncertainty in humans and language models. arXiv:2602.08693.
 
 ## License
 
