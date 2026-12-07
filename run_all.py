@@ -2,6 +2,7 @@
 
     python run_all.py               # everything (Claude responses come from the cache when present)
     python run_all.py --cost-check  # Claude on the first 2 confirmatory participants, report call stats
+    python run_all.py --cost-check-exploratory  # Sonnet (effort low / max) on 2 participants each
     python run_all.py --workers 1   # sequential Claude calls (default: 2 in parallel)
 
 Samples: the exploratory pilot (20 participants, seed 42; outputs in results/*.csv) and the
@@ -12,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
@@ -20,7 +22,8 @@ import pandas as pd
 
 from src import analysis as A
 from src import diagnostics as D
-from src.claude_predictor import ClaudePredictor, UsageLimitReached
+from src.claude_predictor import (CACHE_DIR, ClaudePredictor, UsageLimitReached, build_prompt,
+                                  cache_key)
 from src.data import N_EVAL, eligible_participants, sample_confirmatory, sample_participants
 from src.models import MODELS, cumulative_means, fit_model, is_win, q_values, uniform_probs
 
@@ -29,8 +32,13 @@ RESULTS = ROOT / "results"
 FIGURES = ROOT / "figures"
 
 
-def run_claude(participants, workers: int):
-    predictor = ClaudePredictor()
+# Exploratory model comparison (added after the confirmatory run): Sonnet at two effort levels
+EXPLORATORY_CONDITIONS = [(A.SONNET_LOW, "sonnet", "low"), (A.SONNET_MAX, "sonnet", "max")]
+N_EXPLORATORY = 30  # first 30 of the 60 confirmatory participants
+
+
+def run_claude(participants, workers: int, model: str = "haiku", effort: str | None = None):
+    predictor = ClaudePredictor(model=model, effort=effort)
     jobs = [(p, t) for p in participants for t in p.eval_indices]
     out = {}
 
@@ -84,9 +92,77 @@ def predictions_table(participants, claude_out):
     return pd.DataFrame(rows), pd.DataFrame(params)
 
 
+def llm_rows(participants, claude_out, label: str) -> pd.DataFrame:
+    """Per-trial rows (same columns as predictions_table) for one LLM condition."""
+    rows = []
+    for p in participants:
+        c = np.array([p.data.options.index(x) for x in p.data.choices])
+        r = np.array(p.data.rewards)
+        for t in p.eval_indices:
+            probs = claude_out[(p.pid, t)][0]
+            rows.append({
+                "participant": p.pid, "trial": t + 1, "model": label,
+                "choice": p.data.choices[t], "prev_choice": p.data.choices[t - 1],
+                "prev_win": is_win(r, t - 1), "human_stay": float(c[t] == c[t - 1]),
+                "p_choice": probs[c[t]], "p_stay": probs[c[t - 1]],
+                "probs": json.dumps(dict(zip(p.data.options, np.round(probs, 6).tolist()))),
+                **A.trial_metrics(probs, c[t]),
+            })
+    return pd.DataFrame(rows)
+
+
+def run_exploratory(confirmatory, conf_pred, conf_params, workers):
+    """Exploratory model comparison on the first 30 confirmatory participants: Haiku (default
+    settings, from the confirmatory run) vs Sonnet at --effort low and --effort max."""
+    EXP = RESULTS / "exploratory"
+    EXP.mkdir(parents=True, exist_ok=True)
+    sub_parts = confirmatory[:N_EXPLORATORY]
+    ids = {p.pid for p in sub_parts}
+    pred = conf_pred[conf_pred.participant.isin(ids)].copy()
+    reports = {}
+    for label, model, effort in EXPLORATORY_CONDITIONS:
+        print(f"Exploratory: {label} on {len(sub_parts)} participants")
+        out, predictor = run_claude(sub_parts, workers, model=model, effort=effort)
+        pred = pd.concat([pred, llm_rows(sub_parts, out, label)], ignore_index=True)
+        reports[label] = claude_report(predictor, out, len(sub_parts))
+    # Haiku's call records for the same 30 participants (already cached by the confirmatory run)
+    haiku_recs = {(p.pid, t): (None, json.loads((CACHE_DIR / f"{cache_key('haiku', build_prompt(p.data, t))}.json").read_text()))
+                  for p in sub_parts for t in p.eval_indices}
+    reports[A.LLM] = claude_report(ClaudePredictor(), haiku_recs, len(sub_parts))
+    (EXP / "claude_run_reports.json").write_text(json.dumps(reports, indent=2))
+
+    temps = {}
+    for llm in A.EXPLORATORY_LLMS:
+        pred, temps[llm] = with_calibrated_claude(pred, llm, A.calibrated_label(llm))
+    pred.to_csv(EXP / "predictions.csv", index=False)
+    psum = A.participant_summary(pred)
+    psum.to_csv(EXP / "participant_summary.csv", index=False)
+    msum = A.model_summary(psum, order=A.EXPLORATORY_ORDER)
+    msum.to_csv(EXP / "model_summary.csv", index=False)
+    tests = A.exploratory_tests(psum)
+    tests.to_csv(EXP / "comparison_tests.csv", index=False)
+    pd.DataFrame([{"condition": k, "mean_T": np.mean(list(v.values())),
+                   "min_T": min(v.values()), "max_T": max(v.values())}
+                  for k, v in temps.items()]).to_csv(EXP / "calibration_temperatures.csv",
+                                                     index=False)
+    rec_rows = []
+    params = conf_params[conf_params.participant.isin(ids)]
+    for llm in A.EXPLORATORY_LLMS:
+        X, H, C, G, corr = recency_design(sub_parts, params, pred, llm)
+        for k, (est, lo, hi) in D.recency_analysis(X, H, C, G).items():
+            rec_rows.append({"condition": llm, "quantity": k, "estimate": est,
+                             "ci_low": lo, "ci_high": hi, "predictor_correlation": corr})
+    rec = pd.DataFrame(rec_rows)
+    rec.to_csv(EXP / "recency_logit.csv", index=False)
+    A.fig_exploratory_models(msum, FIGURES / "fig6_model_comparison.png")
+    return msum, tests, rec, reports, temps
+
+
 def claude_report(predictor, claude_out, n_participants):
     recs = [rec for _, rec in claude_out.values()]
     secs = [a["wall_seconds"] for rec in recs for a in rec["attempts"]]
+    think = [((a.get("usage") or {}).get("output_tokens_details") or {}).get("thinking_tokens", 0)
+             for rec in recs for a in rec["attempts"]]
     usage = [a["usage"] or {} for rec in recs for a in rec["attempts"]]
     tok_in = sum(u.get("input_tokens", 0) + u.get("cache_creation_input_tokens", 0)
                  + u.get("cache_read_input_tokens", 0) for u in usage)
@@ -102,6 +178,11 @@ def claude_report(predictor, claude_out, n_participants):
         "n_parse_failures": sum(rec["parse_failure"] for rec in recs),
         "mean_seconds_per_call": float(np.mean(secs)) if secs else None,
         "total_input_tokens": tok_in, "total_output_tokens": tok_out,
+        "total_thinking_tokens": int(sum(think)),
+        "mean_output_tokens_per_call": tok_out / len(secs) if secs else None,
+        "mean_thinking_tokens_per_call": float(np.mean(think)) if think else None,
+        "calls_with_thinking": int(sum(t > 0 for t in think)),
+        "effort": predictor.effort,
     }
 
 
@@ -117,15 +198,16 @@ def baselines_all(participants):
             pd.concat([b for _, b in parts], ignore_index=True))
 
 
-def with_calibrated_claude(pred: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
-    """Append leave-one-participant-out temperature-calibrated Claude rows."""
-    c = pred[pred.model == A.LLM].reset_index(drop=True)
+def with_calibrated_claude(pred: pd.DataFrame, llm: str = A.LLM,
+                           cal_label: str = A.LLM_CAL) -> tuple[pd.DataFrame, dict]:
+    """Append leave-one-participant-out temperature-calibrated rows for one LLM condition."""
+    c = pred[pred.model == llm].reset_index(drop=True)
     opts = [list(json.loads(s)) for s in c.probs]
     P = np.array([list(json.loads(s).values()) for s in c.probs])
     y = np.array([o.index(ch) for o, ch in zip(opts, c.choice)])
     Pc, temps = D.loo_calibrate(P, y, c.participant.astype(str).to_numpy())
     cal = c.copy()
-    cal["model"] = A.LLM_CAL
+    cal["model"] = cal_label
     prev = np.array([o.index(ch) for o, ch in zip(opts, c.prev_choice)])
     cal["p_choice"] = Pc[np.arange(len(y)), y]
     cal["p_stay"] = Pc[np.arange(len(y)), prev]
@@ -136,11 +218,11 @@ def with_calibrated_claude(pred: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     return pd.concat([pred, cal], ignore_index=True), temps
 
 
-def recency_design(participants, params: pd.DataFrame, pred: pd.DataFrame):
+def recency_design(participants, params: pd.DataFrame, pred: pd.DataFrame, llm: str = A.LLM):
     """Per evaluation trial: X = [cumulative mean, Q-learning value] per option (scaled
     units, 0.5 fallback), human one-hot target, Claude probability target."""
     alpha = params[params.model == "Q-learning"].set_index("participant").alpha
-    cl = pred[pred.model == A.LLM].set_index(["participant", "trial"]).probs
+    cl = pred[pred.model == llm].set_index(["participant", "trial"]).probs
     X, H, C, G = [], [], [], []
     for p in participants:
         c = np.array([p.data.options.index(x) for x in p.data.choices])
@@ -187,6 +269,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--cost-check", action="store_true",
                     help="Claude on the first 2 confirmatory participants; report call stats")
+    ap.add_argument("--cost-check-exploratory", action="store_true",
+                    help="Sonnet (effort low and max) on the first 2 confirmatory participants")
     ap.add_argument("--workers", type=int, default=2, choices=[1, 2])
     args = ap.parse_args()
     pd.set_option("display.width", 160)
@@ -195,6 +279,19 @@ def main():
     FIGURES.mkdir(exist_ok=True)
 
     confirmatory = sample_confirmatory()
+    if args.cost_check_exploratory:
+        sub = confirmatory[:2]
+        reports = {}
+        for label, model, effort in EXPLORATORY_CONDITIONS:
+            print(f"Cost check {label}: participants {[p.pid for p in sub]}", flush=True)
+            t0 = time.time()
+            out, predictor = run_claude(sub, args.workers, model=model, effort=effort)
+            reports[label] = {**claude_report(predictor, out, len(sub)),
+                              "wall_clock_seconds": time.time() - t0}
+        print(json.dumps(reports, indent=2))
+        (RESULTS / "exploratory").mkdir(parents=True, exist_ok=True)
+        (RESULTS / "exploratory" / "cost_check_report.json").write_text(json.dumps(reports, indent=2))
+        return
     if args.cost_check:
         sub = confirmatory[:2]
         print(f"Cost check: participants {[p.pid for p in sub]}; {N_EVAL} evaluation trials each")
@@ -298,6 +395,22 @@ def main():
     print(f"Verdict (confirmatory, diff_rho CI): {rec_verdict}")
     print("\nError analysis (confirmatory):", json.dumps(err_stats))
     print("\nConfirmatory Claude run report:\n", json.dumps(conf_report, indent=2))
+
+    # 9. Exploratory model comparison (added after the confirmatory run)
+    e_msum, e_tests, e_rec, e_reports, e_temps = run_exploratory(
+        confirmatory, conf_pred, conf_params, args.workers)
+    print("\n=== EXPLORATORY model comparison (first 30 confirmatory participants) ===")
+    print(e_msum.round(3).to_string(index=False))
+    print("\nPaired comparisons (Holm within the exploratory family):\n",
+          e_tests.round(4).to_string(index=False))
+    print("\nToken use per condition:")
+    for k, r in e_reports.items():
+        print(f"  {k:22s} calls={r['n_cli_calls_total']:5d} s/call={r['mean_seconds_per_call']:.2f} "
+              f"mean_out={r['mean_output_tokens_per_call']:.1f} mean_thinking={r['mean_thinking_tokens_per_call']:.1f} "
+              f"calls_with_thinking={r['calls_with_thinking']} parse_failures={r['n_parse_failures']}")
+    print("\nRecency logit per condition:\n",
+          e_rec[e_rec.quantity.isin(["claude_rho", "diff_rho", "claude_beta_cum", "claude_beta_rec"])]
+          .round(3).to_string(index=False))
 
 
 if __name__ == "__main__":

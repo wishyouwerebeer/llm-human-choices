@@ -304,6 +304,54 @@ The confirmatory run took 1,207 CLI calls for 1,200 predictions, at a mean of 1.
 There were 7 malformed-output retries and 1 parse failure. Input totalled about 2.9M tokens and
 output about 47k.
 
+## Exploratory model comparison (added after the confirmatory run)
+
+This comparison was planned after the confirmatory results were known. It is exploratory and
+does not change the confirmatory conclusions above. The plan below was committed before any
+Sonnet prediction was made.
+
+**Sample and design.** The sample is the first 30 of the 60 confirmatory participants, in
+sampled order. It uses the same 20 evaluation trials, prompt, system prompt, CLI flags and
+parser as before, so every comparison with Haiku is paired. Responses are cached under a key
+that includes both the model and the effort setting.
+
+**Conditions.**
+- *Claude Haiku* (`claude-haiku-5-5`): the existing confirmatory predictions, made with default
+  CLI settings (no `--effort` flag; the documented default is `medium`). Across all cached Haiku
+  calls, Haiku used a mean of 7.2 thinking tokens per call, and 42 of 1,613 calls thought at all.
+- *Claude Sonnet, effort low* (`--model sonnet --effort low`).
+- *Claude Sonnet, effort max* (`--model sonnet --effort max`).
+
+**This is an effort manipulation, not thinking on vs off.** Extended thinking cannot be disabled
+on these models. The Claude Code documentation states that `alwaysThinkingEnabled: false` and
+`MAX_THINKING_TOKENS=0` have no effect on Sonnet 5.5 and Haiku 5.5. These models use adaptive
+reasoning and decide how much to think, and a thinking-token budget is ignored. A quick check
+confirmed this: Sonnet still thought with the toggle set to off. `--effort` is the only
+documented control over how much thinking happens. The thinking and output tokens of every call
+are logged, and mean thinking tokens per condition are reported, so it can be verified that the
+two effort levels actually produced different amounts of thinking.
+
+**Comparisons.** There are two contrasts:
+- *Model scale:* Sonnet (effort low) − Haiku.
+- *Effort:* Sonnet (effort max) − Sonnet (effort low).
+
+Each contrast is tested on three metrics:
+- raw NLL;
+- leave-one-participant-out temperature-calibrated NLL, with the temperature fitted separately
+  for each condition within the 30 participants;
+- accuracy.
+
+Each test uses a paired 95% bootstrap CI over participants (10,000 resamples) and a Wilcoxon
+signed-rank test, with Holm correction across these 6 tests. The scale contrast is not a pure
+model-size contrast, because Haiku ran at its default effort (`medium`) and Sonnet at `low`.
+Sonnet (effort max) vs Haiku and all comparisons with the cognitive models are reported
+descriptively only.
+
+**Recency vs cumulative value.** The same conditional logit as in the confirmatory analysis is
+fitted to each condition's probability vectors and to the humans' choices on the 30
+participants. It reports β_cum, β_rec, ρ and ρ_condition − ρ_human, with participant-clustered
+bootstrap CIs.
+
 ## Evaluation concepts used in this project
 
 | Concept | Meaning | Where it is applied |

@@ -21,6 +21,19 @@ COGNITIVE = ["WSLS", "Q-learning", "Sticky Q-learning"]
 COLORS = {"Human": "#4a4a4a", "Uniform": "#b8b8b8", "WSLS": "#e6a23c",
           "Q-learning": "#5b8fd9", "Sticky Q-learning": "#2c5aa0", LLM: "#c8553d",
           LLM_CAL: "#e8a090"}
+SONNET_LOW = "Claude (Sonnet, effort low)"
+SONNET_MAX = "Claude (Sonnet, effort max)"
+EXPLORATORY_LLMS = [LLM, SONNET_LOW, SONNET_MAX]
+
+
+def calibrated_label(llm: str) -> str:
+    return llm[:-1] + ", calibrated)"
+
+
+EXPLORATORY_ORDER = (["Uniform", "WSLS", "Q-learning", "Sticky Q-learning"]
+                     + [m for llm in EXPLORATORY_LLMS for m in (llm, calibrated_label(llm))])
+COLORS.update({SONNET_LOW: "#7b5ea7", calibrated_label(SONNET_LOW): "#b9a6d4",
+               SONNET_MAX: "#3c8d5a", calibrated_label(SONNET_MAX): "#9ccaa9"})
 SAMPLE_COLORS = {"Pilot": "#b8b8b8", "Confirmatory": "#c8553d", "Pooled": "#4a4a4a"}
 
 
@@ -54,9 +67,9 @@ def bootstrap_mean_ci(x: np.ndarray, n_boot: int = N_BOOT, seed: int = BOOT_SEED
     return float(np.percentile(means, 2.5)), float(np.percentile(means, 97.5))
 
 
-def model_summary(psum: pd.DataFrame) -> pd.DataFrame:
+def model_summary(psum: pd.DataFrame, order: list[str] | None = None) -> pd.DataFrame:
     rows = []
-    for m in [m for m in MODEL_ORDER if m in psum.model.unique()]:
+    for m in [m for m in (order or MODEL_ORDER) if m in psum.model.unique()]:
         d = psum[psum.model == m]
         lo, hi = bootstrap_mean_ci(d.nll.to_numpy())
         rows.append({"model": m, "mean_nll": d.nll.mean(), "nll_ci_low": lo, "nll_ci_high": hi,
@@ -128,6 +141,35 @@ def hypothesis_tests(psums: dict[str, pd.DataFrame]) -> pd.DataFrame:
     for (sample, family), g in out.groupby(["sample", "family"]):
         if sample != "Pooled":
             out.loc[g.index, "p_holm"] = holm(g.wilcoxon_p)
+    return out
+
+
+# Exploratory family (added after the confirmatory run): (contrast, A, B, metric); A - B
+EXPLORATORY_TESTS = [
+    (contrast, a, b, metric)
+    for contrast, a, b in [("Model scale", SONNET_LOW, LLM), ("Effort", SONNET_MAX, SONNET_LOW)]
+    for metric in ["nll", "nll_calibrated", "accuracy"]
+]
+
+
+def exploratory_tests(psum: pd.DataFrame) -> pd.DataFrame:
+    """Paired per-participant differences for the exploratory family (6 tests), bootstrap
+    95% CIs over participants, Wilcoxon p-values Holm-adjusted across the 6 tests."""
+    rows = []
+    for contrast, a, b, metric in EXPLORATORY_TESTS:
+        col, (ma, mb) = metric, (a, b)
+        if metric == "nll_calibrated":
+            col, ma, mb = "nll", calibrated_label(a), calibrated_label(b)
+        wide = psum.pivot(index="participant", columns="model", values=col)
+        diff = (wide[ma] - wide[mb]).to_numpy()
+        lo, hi = bootstrap_mean_ci(diff)
+        p = wilcoxon(diff).pvalue if np.any(diff != 0) else 1.0
+        better = diff > 0 if HIGHER_IS_BETTER[col] else diff < 0
+        rows.append({"contrast": contrast, "a": a, "b": b, "metric": metric, "n": len(diff),
+                     "mean_diff": diff.mean(), "ci_low": lo, "ci_high": hi,
+                     "wilcoxon_p": float(p), "n_a_better": int(better.sum())})
+    out = pd.DataFrame(rows)
+    out["p_holm"] = holm(out.wilcoxon_p)
     return out
 
 
@@ -304,6 +346,34 @@ def fig_error_analysis(err: pd.DataFrame, stats: dict, path: Path):
             f"[{stats['ci_low']:.2f}, {stats['ci_high']:.2f}]",
             transform=ax.transAxes, va="top", fontsize=8)
     ax.spines[["top", "right"]].set_visible(False)
+    fig.tight_layout()
+    fig.savefig(path, dpi=200)
+    plt.close(fig)
+
+
+def fig_exploratory_models(msum: pd.DataFrame, path: Path):
+    """Raw and calibrated NLL for every model on the exploratory subsample."""
+    base = ["Uniform", "WSLS", "Q-learning", "Sticky Q-learning"]
+    labels = base + EXPLORATORY_LLMS
+    d = msum.set_index("model")
+    fig, ax = plt.subplots(figsize=(8.5, 4.2))
+    for i, m in enumerate(labels):
+        r = d.loc[m]
+        ax.bar(i, r.mean_nll, 0.6, color=COLORS[m], edgecolor="none",
+               yerr=[[r.mean_nll - r.nll_ci_low], [r.nll_ci_high - r.mean_nll]], capsize=3)
+        if m in EXPLORATORY_LLMS:
+            c = d.loc[calibrated_label(m)]
+            ax.errorbar(i + 0.38, c.mean_nll, yerr=[[c.mean_nll - c.nll_ci_low],
+                        [c.nll_ci_high - c.mean_nll]], fmt="D", color="black", markersize=4,
+                        capsize=2, label="Calibrated (LOPO temperature)" if m == LLM else None)
+    ax.axhline(np.log(4), color="#999999", linestyle="--", linewidth=1)
+    short = [m.replace("Claude (", "").replace(")", "").replace("Sonnet, effort", "Sonnet\neffort")
+             for m in labels]
+    ax.set_xticks(range(len(labels)), short, fontsize=8.5)
+    ax.set_ylabel("Mean NLL per trial (lower is better)")
+    ax.set_title("Model comparison (exploratory)", fontsize=11)
+    ax.legend(frameon=False, fontsize=8, loc="upper left")
+    _style(ax)
     fig.tight_layout()
     fig.savefig(path, dpi=200)
     plt.close(fig)

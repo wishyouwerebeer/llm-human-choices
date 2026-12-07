@@ -25,3 +25,22 @@ def test_nll_and_brier():
 def test_holm():
     assert np.allclose(holm([0.0012, 0.0049, 0.040, 0.261]), [0.0048, 0.0147, 0.080, 0.261])
     assert np.allclose(holm([0.04, 0.01]), [0.04, 0.02])
+
+
+def test_exploratory_tests_structure_and_holm():
+    import pandas as pd
+    from src.analysis import (LLM, SONNET_LOW, SONNET_MAX, calibrated_label, exploratory_tests)
+    rng = np.random.default_rng(0)
+    rows = []
+    for pid in range(12):
+        for m, shift in [(LLM, 0.0), (SONNET_LOW, -0.2), (SONNET_MAX, -0.2)]:
+            for lab in (m, calibrated_label(m)):
+                rows.append({"participant": str(pid), "model": lab,
+                             "nll": 1.4 + shift + rng.normal(0, 0.05),
+                             "accuracy": 0.3 - shift, "brier": 0.8})
+    out = exploratory_tests(pd.DataFrame(rows))
+    assert len(out) == 6 and set(out.contrast) == {"Model scale", "Effort"}
+    scale_nll = out[(out.contrast == "Model scale") & (out.metric == "nll")].iloc[0]
+    assert scale_nll.mean_diff < -0.1 and scale_nll.n_a_better == 12
+    assert np.all(out.p_holm >= out.wilcoxon_p)
+    assert calibrated_label(SONNET_MAX) == "Claude (Sonnet, effort max, calibrated)"

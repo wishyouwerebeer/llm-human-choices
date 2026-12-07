@@ -79,7 +79,7 @@ def _fake_cli(responses):
     """Return a stand-in for _run_cli that yields the given (returncode, response) pairs."""
     it = iter(responses)
 
-    def run(prompt, model):
+    def run(prompt, model, effort=None):
         rc, resp = next(it)
         return {"returncode": rc, "stderr": "", "wall_seconds": 0.01, "response": resp}
     return run
@@ -104,7 +104,7 @@ def test_cli_error_stops_retry_loop_and_is_not_a_malformed_retry(predictor, tmp_
     calls = []
     err = (1, {"is_error": True, "result": '{"note": "error page"}'})
     fake = _fake_cli([err] * 4)
-    monkeypatch.setattr(cp, "_run_cli", lambda p, m: calls.append(1) or fake(p, m))
+    monkeypatch.setattr(cp, "_run_cli", lambda p, m, e=None: calls.append(1) or fake(p, m))
     probs, rec = predictor.predict(DATA, 80)
     # _call_with_backoff retries a non-limit error once (2 CLI calls); predict() must not
     # start a second, "malformed output" round on top of that.
@@ -150,3 +150,46 @@ def test_timeout_is_reported_as_error(monkeypatch):
     monkeypatch.setattr(cp.subprocess, "run", boom)
     out = cp._run_cli("prompt", "haiku")
     assert out["returncode"] != 0 and out["response"]["is_error"]
+
+
+def test_cache_key_without_effort_is_unchanged_and_effort_changes_it():
+    import hashlib
+    p = build_prompt(DATA, 80)
+    legacy = hashlib.sha256(f"haiku\n{cp.SYSTEM_PROMPT}\n{p}".encode()).hexdigest()
+    assert cache_key("haiku", p) == legacy          # existing Haiku cache stays valid
+    keys = {cache_key("sonnet", p), cache_key("sonnet", p, "low"), cache_key("sonnet", p, "max")}
+    assert len(keys) == 3
+
+
+def test_effort_flag_is_passed_and_tokens_logged(tmp_path, monkeypatch):
+    seen = {}
+
+    class Done:
+        returncode = 0
+        stderr = ""
+        stdout = json.dumps({"is_error": False, "result": _js([0.4, 0.2, 0.2, 0.2]),
+                             "usage": {"output_tokens": 900,
+                                       "output_tokens_details": {"thinking_tokens": 860}}})
+
+    def fake_run(cmd, **kw):
+        seen["cmd"] = cmd
+        return Done()
+    monkeypatch.setattr(cp.subprocess, "run", fake_run)
+    pred = cp.ClaudePredictor(model="sonnet", effort="max", cache_dir=tmp_path)
+    _, rec = pred.predict(DATA, 80)
+    assert seen["cmd"][seen["cmd"].index("--effort") + 1] == "max"
+    assert seen["cmd"][seen["cmd"].index("--model") + 1] == "sonnet"
+    assert rec["effort"] == "max"
+    assert rec["attempts"][0]["thinking_tokens"] == 860
+    assert rec["attempts"][0]["output_tokens"] == 900
+
+
+def test_no_effort_flag_by_default(monkeypatch):
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen["cmd"] = cmd
+        raise subprocess.TimeoutExpired(cmd="claude", timeout=1)
+    monkeypatch.setattr(cp.subprocess, "run", fake_run)
+    cp._run_cli("prompt", "haiku")
+    assert "--effort" not in seen["cmd"]

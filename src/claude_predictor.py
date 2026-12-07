@@ -55,8 +55,11 @@ def build_prompt(data: ParsedTranscript, t: int) -> str:
     )
 
 
-def cache_key(model: str, prompt: str) -> str:
-    return hashlib.sha256(f"{model}\n{SYSTEM_PROMPT}\n{prompt}".encode()).hexdigest()
+def cache_key(model: str, prompt: str, effort: str | None = None) -> str:
+    """SHA-256 of model (+ effort setting, if any) + system prompt + prompt. With effort=None
+    the key is unchanged from the original Haiku runs (default CLI settings)."""
+    tag = model if effort is None else f"{model}|effort={effort}"
+    return hashlib.sha256(f"{tag}\n{SYSTEM_PROMPT}\n{prompt}".encode()).hexdigest()
 
 
 def _to_distribution(p: np.ndarray) -> np.ndarray | None:
@@ -104,7 +107,7 @@ def parse_probabilities(text: str, options: tuple[str, ...]) -> np.ndarray | Non
 _LIMIT_PAT = re.compile(r"usage limit|rate limit|limit reached|hit your limit|429|overloaded", re.I)
 
 
-def _run_cli(prompt: str, model: str) -> dict:
+def _run_cli(prompt: str, model: str, effort: str | None = None) -> dict:
     env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
     cmd = [
         "claude", "-p",
@@ -117,6 +120,8 @@ def _run_cli(prompt: str, model: str) -> dict:
         "--no-session-persistence",
         "--system-prompt", SYSTEM_PROMPT,
     ]
+    if effort is not None:
+        cmd += ["--effort", effort]
     with tempfile.TemporaryDirectory() as empty_dir:
         t0 = time.time()
         try:
@@ -136,9 +141,10 @@ def _run_cli(prompt: str, model: str) -> dict:
 
 
 class ClaudePredictor:
-    def __init__(self, model: str = MODEL_ALIAS, cache_dir: Path = CACHE_DIR,
+    def __init__(self, model: str = MODEL_ALIAS, cache_dir: Path = CACHE_DIR, effort: str | None = None,
                  max_limit_retries: int = 4):
         self.model = model
+        self.effort = effort
         self.cache_dir = cache_dir
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.max_limit_retries = max_limit_retries
@@ -149,7 +155,7 @@ class ClaudePredictor:
     def _call_with_backoff(self, prompt: str) -> dict:
         delay = 30
         for attempt in range(self.max_limit_retries + 1):
-            out = _run_cli(prompt, self.model)
+            out = _run_cli(prompt, self.model, self.effort)
             resp = out["response"]
             with self._lock:
                 self.stats["calls"] += 1
@@ -172,7 +178,7 @@ class ClaudePredictor:
     def predict(self, data: ParsedTranscript, t: int) -> tuple[np.ndarray, dict]:
         """Return (probabilities over data.options, record). Uses cache when present."""
         prompt = build_prompt(data, t)
-        key = cache_key(self.model, prompt)
+        key = cache_key(self.model, prompt, self.effort)
         path = self.cache_dir / f"{key}.json"
         if path.exists():
             rec = json.loads(path.read_text())
@@ -194,6 +200,9 @@ class ClaudePredictor:
                     "usage": resp.get("usage"),
                     "model_usage": list((resp.get("modelUsage") or {}).keys()),
                     "is_error": resp.get("is_error"),
+                    "output_tokens": (resp.get("usage") or {}).get("output_tokens"),
+                    "thinking_tokens": ((resp.get("usage") or {}).get("output_tokens_details")
+                                        or {}).get("thinking_tokens"),
                 })
                 if cli_error:
                     # Transport/CLI failure (already retried inside _call_with_backoff):
@@ -207,6 +216,7 @@ class ClaudePredictor:
                     self.stats["retries_malformed"] += 1
             rec = {
                 "model_alias": self.model,
+                "effort": self.effort,
                 "reported_models": sorted({m for a in attempts for m in a["model_usage"]}),
                 "options": list(data.options),
                 "trial_index": t,
